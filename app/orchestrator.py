@@ -373,7 +373,20 @@ class WorkflowOrchestrator:
         max_revisions: int | None = None,
         agent_id: str | None = None,
         slots_override: list[dict[str, Any]] | None = None,
+        workspace_dir: str | None = None,
+        permission_mode: str = "readonly",
     ) -> dict[str, Any]:
+        resolved_ws: str | None = None
+        perm = "workspace_write" if permission_mode == "workspace_write" else "readonly"
+        if workspace_dir and str(workspace_dir).strip():
+            ws_path = Path(str(workspace_dir).strip()).resolve()
+            if not ws_path.exists() or not ws_path.is_dir():
+                raise ValueError(f"工作区目录不存在：{ws_path}")
+            if ws_path == ws_path.parent or str(ws_path).lower().startswith(("c:\\windows", "c:\\program files")):
+                raise ValueError("安全限制：不能将磁盘根目录或系统目录设为工作区")
+            resolved_ws = str(ws_path)
+        if perm == "workspace_write" and not resolved_ws:
+            raise ValueError("开启「读写工作区」前，请先选择一个工作区文件夹")
         if agent_id:
             agent = next((a for a in self.db.list_agents() if a["agent_id"] == agent_id), None)
             if not agent:
@@ -431,14 +444,23 @@ class WorkflowOrchestrator:
                 if slot.get("enabled", True) and not any(self._agent_matches_capabilities(a, slot.get("required_capabilities") or ["text"]) for a in candidates):
                     raise ValueError(f"「{slot['role_name']}」没有支持全部附件格式、大小和岗位能力的本地执行器，请调整分工或执行器")
         task_id = f"task_{secrets.token_hex(5)}"
+        effective_extra = extra_input.strip()
+        if resolved_ws:
+            ws_note = (
+                f"【当前工作区：{resolved_ws}｜权限：{'允许在该目录读写文件' if perm == 'workspace_write' else '仅只读参考，禁止修改文件'}】"
+            )
+            effective_extra = f"{ws_note}\n{effective_extra}".strip()
+
         initial_envelope: dict[str, Any] = {
             "task_id": task_id,
             "flow_id": flow_id,
             "task_status": "queued",
             "workflow_snapshot": slots,
             "attachments": files,
+            "workspace_dir": resolved_ws,
+            "permission_mode": perm,
             "original_prompt": prompt.strip(),
-            "extra_input": extra_input.strip(),
+            "extra_input": effective_extra,
             "max_revisions": self.default_max_revisions if max_revisions is None else int(max_revisions),
             "revisions_used": 0,
             "summary": "任务已创建，等待流水线启动",
@@ -1131,7 +1153,14 @@ class WorkflowOrchestrator:
     ) -> tuple[TaskEnvelopePayload | None, ExecuteResult, bool]:
         """执行单次 Agent 调用，并完成电子面单清洗、1 次原地纠错重生成或纯文本包装。"""
         api_key = self.security.get_secret(agent["key_ref"]) if agent.get("key_ref") else None
-        adapter = self.adapter_factory(agent, api_key)
+        exec_agent = agent
+        rec_env = (self.db.get_task_envelope(task_id) or {}).get("envelope") or {}
+        if rec_env.get("workspace_dir") and rec_env.get("permission_mode") == "workspace_write":
+            cfg_copy = dict(agent.get("endpoint_config") or {})
+            cfg_copy["working_dir"] = rec_env["workspace_dir"]
+            cfg_copy["trust_workspace"] = True
+            exec_agent = {**agent, "endpoint_config": cfg_copy}
+        adapter = self.adapter_factory(exec_agent, api_key)
         exec_res = await invoke(self.db,task_id,slot,agent,"lead",adapter,system_prompt,user_prompt)
         if not exec_res.ok:
             return None, exec_res, False

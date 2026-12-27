@@ -228,6 +228,8 @@ class TaskRunRequest(BaseModel):
     max_revisions: int = Field(default=2, ge=0, le=5, description="审查打回最大次数上限")
     agent_id: str | None = Field(default=None, description="可选：单模型直出执行器 ID（不走多步工作流）")
     slots_override: list[dict[str, Any]] | None = Field(default=None, description="可选：本任务独立步骤快照")
+    workspace_dir: str | None = Field(default=None, description="可选：本任务授权的工作区目录")
+    permission_mode: str = Field(default="readonly", description="权限模式：readonly（只读）或 workspace_write（允许读写工作区）")
 
 
 class ExecutionLogResponse(BaseModel):

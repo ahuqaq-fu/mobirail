@@ -134,6 +134,74 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   }
   applyPrefs();
 
+  // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
+  state.workspaceDir=data.prefs?.workspaceDir||"";
+  state.permissionMode=data.prefs?.permissionMode==="workspace_write"&&state.workspaceDir?"workspace_write":"readonly";
+
+  function syncWorkspaceUi(){
+    const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
+    if(wsBtn){
+      const folderName=state.workspaceDir?state.workspaceDir.split(/[\\/]/).filter(Boolean).pop():"";
+      wsBtn.textContent=folderName?`📁 ${folderName}`:"📁 工作区";
+      wsBtn.classList.toggle("is-active",Boolean(state.workspaceDir));
+      wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
+    }
+    if(pmBtn){
+      const writable=state.permissionMode==="workspace_write" && Boolean(state.workspaceDir);
+      pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
+      pmBtn.classList.toggle("is-write",writable);
+      pmBtn.title=writable?"允许在当前工作区内读写文件（点击切回只读）":"仅只读聊天，不修改本机文件（点击切换为读写工作区）";
+    }
+  }
+
+  async function pickWorkspaceFolder(){
+    try{
+      const res=await apiFetch("/api/system/pick-folder",{method:"POST"});
+      if(res && res.selected && res.file_path){
+        state.workspaceDir=res.file_path;
+        data.prefs.workspaceDir=res.file_path;
+        save();
+        syncWorkspaceUi();
+        return true;
+      }
+    }catch(err){
+      showToast(err.message||"选择文件夹失败","error");
+    }
+    return false;
+  }
+
+  if($("workspacePickBtn")){
+    $("workspacePickBtn").onclick=()=>pickWorkspaceFolder();
+    $("workspacePickBtn").oncontextmenu=(e)=>{
+      e.preventDefault();
+      if(!state.workspaceDir)return;
+      state.workspaceDir="";
+      state.permissionMode="readonly";
+      data.prefs.workspaceDir="";
+      data.prefs.permissionMode="readonly";
+      save();syncWorkspaceUi();
+      showToast("已清除工作区并切回只读","info",2000);
+    };
+  }
+  if($("permToggleBtn")){
+    $("permToggleBtn").onclick=async()=>{
+      if(state.permissionMode==="workspace_write"){
+        state.permissionMode="readonly";
+        data.prefs.permissionMode="readonly";
+        save();syncWorkspaceUi();
+      }else{
+        if(!state.workspaceDir){
+          const ok=await pickWorkspaceFolder();
+          if(!ok)return;
+        }
+        state.permissionMode="workspace_write";
+        data.prefs.permissionMode="workspace_write";
+        save();syncWorkspaceUi();
+      }
+    };
+  }
+  syncWorkspaceUi();
+
   function save(){
     try{
       localStorage.setItem(key,JSON.stringify({
@@ -582,8 +650,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
           flow_id:"default",
           attachments:[],
           extra_input:contextNote,
+          permission_mode:state.permissionMode||"readonly",
         };
         if(state.selectedDirectAgentId)runBody.agent_id=state.selectedDirectAgentId;
+        if(state.workspaceDir)runBody.workspace_dir=state.workspaceDir;
         const res=await apiFetch("/api/tasks/run",{
           method:"POST",
           body:JSON.stringify(runBody),
@@ -935,7 +1005,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       ? `<div class="tl-feed-meta"><span class="tl-feed-icon status-running">◉</span><strong>mobirail</strong><span>· 正在调度执行成员…</span></div>`
       : "";
 
-    // 若已有成果，在对话流底部呈现精致「成果卡片」（右侧查看 / 导出 Word / 存到桌面 / 打开）
+    // 若已有成果，在对话流底部呈现精致「成果卡片」（点击右侧查看 / 存到桌面 / 打开）
     const delivText=String(t.deliverable||"").trim();
     const artifactCardHtml=delivText?`<div class="tl-artifact-card" data-tl-act="open-artifact" role="button" tabindex="0" title="点击在右侧栏预览完整成果">
       <div class="tl-art-icon">📄</div>
@@ -944,7 +1014,6 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
         <small>${esc(delivText.replace(/[#*`>\n]+/g," ").trim().slice(0,72))}</small>
       </div>
       <div class="tl-art-btns">
-        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="export-word">导出 Word</button>
         <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="save-desktop">存到桌面</button>
         <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="open-pc">打开</button>
       </div>
@@ -961,17 +1030,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       showToast(`已打开 ${res.name||"成果文档"}`,"success",2400);
     }catch(err){showToast(err.message||"打开失败","error");}
   }
-  async function exportWordOnPc(tid){
-    if(!tid)return;
-    try{
-      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/export-word?to_desktop=true&open_after=true`,{method:"POST"});
-      showToast(`已生成 Word 并保存到桌面：${res.name}`,"success",3200);
-    }catch(err){showToast(err.message||"导出 Word 失败","error");}
-  }
   async function saveDeliverableDesktop(tid){
     if(!tid)return;
     try{
-      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/save-desktop?fmt=md`,{method:"POST"});
+      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/save-desktop`,{method:"POST"});
       showToast(`已保存到桌面：${res.name}`,"success",2800);
     }catch(err){showToast(err.message||"保存失败","error");}
   }
@@ -989,8 +1051,6 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       document.querySelector('#inspector [data-pane="outputs"]')?.click();
     }else if(act==="open-pc"){
       e.stopPropagation();openDeliverableOnPc(current);
-    }else if(act==="export-word"){
-      e.stopPropagation();exportWordOnPc(current);
     }else if(act==="save-desktop"){
       e.stopPropagation();saveDeliverableDesktop(current);
     }
@@ -1100,14 +1160,150 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     $("prefFontFamily").onchange=(e)=>{
       data.prefs.fontFamily=e.target.value;
       $("prefCustomFont").hidden=e.target.value!=="custom";
-      applyPrefs();save();
+      applyPrefs();
+
+  // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
+  state.workspaceDir=data.prefs?.workspaceDir||"";
+  state.permissionMode=data.prefs?.permissionMode==="workspace_write"&&state.workspaceDir?"workspace_write":"readonly";
+
+  function syncWorkspaceUi(){
+    const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
+    if(wsBtn){
+      const folderName=state.workspaceDir?state.workspaceDir.split(/[\\/]/).filter(Boolean).pop():"";
+      wsBtn.textContent=folderName?`📁 ${folderName}`:"📁 工作区";
+      wsBtn.classList.toggle("is-active",Boolean(state.workspaceDir));
+      wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
+    }
+    if(pmBtn){
+      const writable=state.permissionMode==="workspace_write" && Boolean(state.workspaceDir);
+      pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
+      pmBtn.classList.toggle("is-write",writable);
+      pmBtn.title=writable?"允许在当前工作区内读写文件（点击切回只读）":"仅只读聊天，不修改本机文件（点击切换为读写工作区）";
+    }
+  }
+
+  async function pickWorkspaceFolder(){
+    try{
+      const res=await apiFetch("/api/system/pick-folder",{method:"POST"});
+      if(res && res.selected && res.file_path){
+        state.workspaceDir=res.file_path;
+        data.prefs.workspaceDir=res.file_path;
+        save();
+        syncWorkspaceUi();
+        return true;
+      }
+    }catch(err){
+      showToast(err.message||"选择文件夹失败","error");
+    }
+    return false;
+  }
+
+  if($("workspacePickBtn")){
+    $("workspacePickBtn").onclick=()=>pickWorkspaceFolder();
+    $("workspacePickBtn").oncontextmenu=(e)=>{
+      e.preventDefault();
+      if(!state.workspaceDir)return;
+      state.workspaceDir="";
+      state.permissionMode="readonly";
+      data.prefs.workspaceDir="";
+      data.prefs.permissionMode="readonly";
+      save();syncWorkspaceUi();
+      showToast("已清除工作区并切回只读","info",2000);
+    };
+  }
+  if($("permToggleBtn")){
+    $("permToggleBtn").onclick=async()=>{
+      if(state.permissionMode==="workspace_write"){
+        state.permissionMode="readonly";
+        data.prefs.permissionMode="readonly";
+        save();syncWorkspaceUi();
+      }else{
+        if(!state.workspaceDir){
+          const ok=await pickWorkspaceFolder();
+          if(!ok)return;
+        }
+        state.permissionMode="workspace_write";
+        data.prefs.permissionMode="workspace_write";
+        save();syncWorkspaceUi();
+      }
+    };
+  }
+  syncWorkspaceUi();save();
       if(e.target.value==="custom")$("prefCustomFont").focus();
     };
     $("prefCustomFont").oninput=(e)=>{data.prefs.customFont=e.target.value;applyPrefs();save();};
     $("prefFontSize").oninput=(e)=>{
       data.prefs.fontSize=e.target.value;
       $("prefFontSizeVal").textContent=e.target.value+" px";
-      applyPrefs();save();
+      applyPrefs();
+
+  // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
+  state.workspaceDir=data.prefs?.workspaceDir||"";
+  state.permissionMode=data.prefs?.permissionMode==="workspace_write"&&state.workspaceDir?"workspace_write":"readonly";
+
+  function syncWorkspaceUi(){
+    const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
+    if(wsBtn){
+      const folderName=state.workspaceDir?state.workspaceDir.split(/[\\/]/).filter(Boolean).pop():"";
+      wsBtn.textContent=folderName?`📁 ${folderName}`:"📁 工作区";
+      wsBtn.classList.toggle("is-active",Boolean(state.workspaceDir));
+      wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
+    }
+    if(pmBtn){
+      const writable=state.permissionMode==="workspace_write" && Boolean(state.workspaceDir);
+      pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
+      pmBtn.classList.toggle("is-write",writable);
+      pmBtn.title=writable?"允许在当前工作区内读写文件（点击切回只读）":"仅只读聊天，不修改本机文件（点击切换为读写工作区）";
+    }
+  }
+
+  async function pickWorkspaceFolder(){
+    try{
+      const res=await apiFetch("/api/system/pick-folder",{method:"POST"});
+      if(res && res.selected && res.file_path){
+        state.workspaceDir=res.file_path;
+        data.prefs.workspaceDir=res.file_path;
+        save();
+        syncWorkspaceUi();
+        return true;
+      }
+    }catch(err){
+      showToast(err.message||"选择文件夹失败","error");
+    }
+    return false;
+  }
+
+  if($("workspacePickBtn")){
+    $("workspacePickBtn").onclick=()=>pickWorkspaceFolder();
+    $("workspacePickBtn").oncontextmenu=(e)=>{
+      e.preventDefault();
+      if(!state.workspaceDir)return;
+      state.workspaceDir="";
+      state.permissionMode="readonly";
+      data.prefs.workspaceDir="";
+      data.prefs.permissionMode="readonly";
+      save();syncWorkspaceUi();
+      showToast("已清除工作区并切回只读","info",2000);
+    };
+  }
+  if($("permToggleBtn")){
+    $("permToggleBtn").onclick=async()=>{
+      if(state.permissionMode==="workspace_write"){
+        state.permissionMode="readonly";
+        data.prefs.permissionMode="readonly";
+        save();syncWorkspaceUi();
+      }else{
+        if(!state.workspaceDir){
+          const ok=await pickWorkspaceFolder();
+          if(!ok)return;
+        }
+        state.permissionMode="workspace_write";
+        data.prefs.permissionMode="workspace_write";
+        save();syncWorkspaceUi();
+      }
+    };
+  }
+  syncWorkspaceUi();save();
     };
     $("prefDensity").onchange=(e)=>{data.prefs.density=e.target.value;applyPrefs();save();};
 
@@ -1255,13 +1451,13 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
         const head=document.createElement("div");head.className="output-step-head";
         const h=document.createElement("h3");h.textContent="最终成果";
         const btns=document.createElement("div");btns.style.display="flex";btns.style.gap="6px";btns.style.flexWrap="wrap";
-        const wordBtn=document.createElement("button");wordBtn.type="button";wordBtn.className="btn-neo btn-neo-soft btn-xs";wordBtn.textContent="导出 Word";
-        wordBtn.onclick=()=>exportWordOnPc(id);
         const deskBtn=document.createElement("button");deskBtn.type="button";deskBtn.className="btn-neo btn-neo-soft btn-xs";deskBtn.textContent="存到桌面";
         deskBtn.onclick=()=>saveDeliverableDesktop(id);
+        const openBtn=document.createElement("button");openBtn.type="button";openBtn.className="btn-neo btn-neo-soft btn-xs";openBtn.textContent="打开";
+        openBtn.onclick=()=>openDeliverableOnPc(id);
         const cpBtn=document.createElement("button");cpBtn.type="button";cpBtn.className="btn-neo btn-neo-soft btn-xs";cpBtn.textContent="复制";
         cpBtn.onclick=async()=>{try{await navigator.clipboard.writeText(t.deliverable);showToast("已复制","success",1600);}catch{}};
-        btns.append(wordBtn,deskBtn,cpBtn);head.append(h,btns);
+        btns.append(deskBtn,openBtn,cpBtn);head.append(h,btns);
         const bodyDiv=document.createElement("div");bodyDiv.innerHTML=renderSimpleMarkdown(t.deliverable);
         enhanceCodeBlocks(bodyDiv);mainArt.append(head,bodyDiv);cards.push(mainArt);
       }

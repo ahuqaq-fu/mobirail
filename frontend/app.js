@@ -2127,8 +2127,10 @@
           flow_id: "default",
           attachments:[...rows.children].map(row=>filePaths.get(row)),
           extra_input: $("plExtraInput").value.trim(),
+          permission_mode: state.permissionMode || "readonly",
         };
         if (state.selectedDirectAgentId) runBody.agent_id = state.selectedDirectAgentId;
+        if (state.workspaceDir) runBody.workspace_dir = state.workspaceDir;
         const res = await apiFetch("/api/tasks/run", {
           method: "POST",
           body: JSON.stringify(runBody),

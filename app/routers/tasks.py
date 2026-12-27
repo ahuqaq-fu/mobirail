@@ -43,6 +43,8 @@ async def run_task(
             max_revisions=payload.max_revisions,
             agent_id=payload.agent_id,
             slots_override=payload.slots_override,
+            workspace_dir=payload.workspace_dir,
+            permission_mode=payload.permission_mode,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -261,54 +263,14 @@ async def open_task_deliverable_on_pc(task_id: str, request: Request) -> dict[st
     return {"ok": True, "path": str(out_file), "name": out_file.name}
 
 
-@router.post("/{task_id}/export-word")
-async def export_task_word(
-    task_id: str,
-    request: Request,
-    to_desktop: bool = Query(default=False),
-    open_after: bool = Query(default=True),
-) -> dict[str, Any]:
-    """将任务成果导出为真正的 Word (.docx) 文件，支持直接存到桌面并用 Word/WPS 打开。"""
-    import os
-    import re
-    from pathlib import Path
-    from app.config import DATA_DIR
-    from app.docx_export import markdown_to_docx_bytes, safe_filename
-
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
-        raise HTTPException(status_code=400, detail="非法任务编号")
-    orch = _get_orchestrator(request)
-    detail = orch.get_task_detail(task_id)
-    if not detail:
-        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
-    content = str(detail.get("deliverable") or detail.get("summary") or "").strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="该任务暂无可导出的成果内容")
-
-    title = str(detail.get("original_prompt") or task_id).strip().splitlines()[0][:60]
-    fname = safe_filename(title, task_id) + ".docx"
-    out_dir = (Path.home() / "Desktop" if to_desktop else Path(DATA_DIR) / "deliverables").resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = (out_dir / fname).resolve()
-    if out_file.parent != out_dir:
-        raise HTTPException(status_code=400, detail="非法输出路径")
-
-    out_file.write_bytes(markdown_to_docx_bytes(title, content))
-    if open_after and hasattr(os, "startfile"):
-        os.startfile(str(out_file))
-    return {"ok": True, "path": str(out_file), "name": out_file.name}
-
-
 @router.post("/{task_id}/save-desktop")
 async def save_task_to_desktop(
     task_id: str,
     request: Request,
-    fmt: str = Query(default="md"),
 ) -> dict[str, Any]:
-    """一键把任务成果保存到用户桌面（支持 md 或 docx）。"""
+    """一键把任务成果保存为 .md 文件到用户桌面。"""
     import re
     from pathlib import Path
-    from app.docx_export import markdown_to_docx_bytes, safe_filename
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
         raise HTTPException(status_code=400, detail="非法任务编号")
@@ -321,15 +283,12 @@ async def save_task_to_desktop(
         raise HTTPException(status_code=400, detail="该任务暂无可保存的成果内容")
 
     title = str(detail.get("original_prompt") or task_id).strip().splitlines()[0][:60]
-    ext = "docx" if fmt.lower() == "docx" else "md"
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", title).strip(" .")[:42].strip() or task_id
     desktop = (Path.home() / "Desktop").resolve()
     desktop.mkdir(parents=True, exist_ok=True)
-    out_file = (desktop / f"{safe_filename(title, task_id)}.{ext}").resolve()
+    out_file = (desktop / f"{cleaned}.md").resolve()
     if out_file.parent != desktop:
         raise HTTPException(status_code=400, detail="非法输出路径")
 
-    if ext == "docx":
-        out_file.write_bytes(markdown_to_docx_bytes(title, content))
-    else:
-        out_file.write_text(f"# {title}\n\n{content}\n", encoding="utf-8")
+    out_file.write_text(f"# {title}\n\n{content}\n", encoding="utf-8")
     return {"ok": True, "path": str(out_file), "name": out_file.name}

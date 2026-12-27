@@ -909,6 +909,17 @@ body[data-detail="edit"] .pod-actions-row #workflowPreviewBtn {
   color: var(--ink);
 }
 
+.desk-chip-btn.is-active {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.desk-chip-btn.is-write {
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 500;
+}
+
 #pipelineView #plDispatchBtn {
   order: 5;
   width: 32px;

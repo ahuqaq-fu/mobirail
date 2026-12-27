@@ -7,7 +7,7 @@
   <title>mobirail · 任务工作台</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico" />
   <link rel="stylesheet" href="/static/style.css" />
-  <link rel="stylesheet" href="/static/desk.css?v=20261227g">
+  <link rel="stylesheet" href="/static/desk.css?v=20261227j">
 </head>
 <body>
   <aside id="deskSide"><div id="deskBrand"></div><section class="neo-card pod-history pod-span-12" id="plHistoryPod" data-flip-id="pl-pod-history" aria-label="历史问题与成果档案">
@@ -124,6 +124,8 @@
             />
             <div id="taskFiles">
               <button type="button" title="添加附件" aria-label="添加附件" id="pickFiles" class="btn-neo btn-neo-soft">＋</button>
+              <button type="button" id="workspacePickBtn" class="desk-chip-btn" title="选择工作区文件夹（右键可清除）">工作区</button>
+              <button type="button" id="permToggleBtn" class="desk-chip-btn" title="切换权限：只读 / 允许读写工作区">只读</button>
               <span>可拖入文件或粘贴路径，拖动文件名可排序。仅分配给支持附件的本地执行器。</span>
               <div id="fileRows"></div>
             </div>
@@ -943,8 +945,8 @@
 
   <script src="/static/copy_mapping.js"></script>
   <script src="/static/flip_animator.js"></script>
-  <script src="/static/desk_timeline.js?v=20261227i"></script>
-  <script src="/static/desk.js?v=20261227i"></script>
+  <script src="/static/desk_timeline.js?v=20261227j"></script>
+  <script src="/static/desk.js?v=20261227j"></script>
   <script src="/static/app.js"></script>
 <dialog id="fileRules">
   <form id="fileRuleForm" class="neu-form-stack">
