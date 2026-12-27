@@ -386,7 +386,9 @@ class WorkflowOrchestrator:
                 raise ValueError("安全限制：不能将磁盘根目录或系统目录设为工作区")
             resolved_ws = str(ws_path)
         if perm == "workspace_write" and not resolved_ws:
-            raise ValueError("开启「读写工作区」前，请先选择一个工作区文件夹")
+            default_ws = (Path(self.db.db_path).parent / "workspace").resolve()
+            default_ws.mkdir(parents=True, exist_ok=True)
+            resolved_ws = str(default_ws)
         if agent_id:
             agent = next((a for a in self.db.list_agents() if a["agent_id"] == agent_id), None)
             if not agent:

@@ -136,7 +136,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
   // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
   state.workspaceDir=data.prefs?.workspaceDir||"";
-  state.permissionMode=data.prefs?.permissionMode==="workspace_write"&&state.workspaceDir?"workspace_write":"readonly";
+  state.permissionMode=data.prefs?.permissionMode==="workspace_write"?"workspace_write":"readonly";
 
   function syncWorkspaceUi(){
     const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
@@ -147,10 +147,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
     }
     if(pmBtn){
-      const writable=state.permissionMode==="workspace_write" && Boolean(state.workspaceDir);
+      const writable=state.permissionMode==="workspace_write";
       pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
       pmBtn.classList.toggle("is-write",writable);
-      pmBtn.title=writable?"允许在当前工作区内读写文件（点击切回只读）":"仅只读聊天，不修改本机文件（点击切换为读写工作区）";
+      pmBtn.title=writable?"已开启读写权限（点击切回只读）":"当前为只读模式（点击切换为读写）";
     }
   }
 
@@ -184,20 +184,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     };
   }
   if($("permToggleBtn")){
-    $("permToggleBtn").onclick=async()=>{
-      if(state.permissionMode==="workspace_write"){
-        state.permissionMode="readonly";
-        data.prefs.permissionMode="readonly";
-        save();syncWorkspaceUi();
-      }else{
-        if(!state.workspaceDir){
-          const ok=await pickWorkspaceFolder();
-          if(!ok)return;
-        }
-        state.permissionMode="workspace_write";
-        data.prefs.permissionMode="workspace_write";
-        save();syncWorkspaceUi();
-      }
+    $("permToggleBtn").onclick=()=>{
+      state.permissionMode=state.permissionMode==="workspace_write"?"readonly":"workspace_write";
+      data.prefs.permissionMode=state.permissionMode;
+      save();
+      syncWorkspaceUi();
+      showToast(state.permissionMode==="workspace_write"?"已切换为「读写」模式":"已切换为「只读」模式","info",1800);
     };
   }
   syncWorkspaceUi();
@@ -1164,7 +1156,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
   // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
   state.workspaceDir=data.prefs?.workspaceDir||"";
-  state.permissionMode=data.prefs?.permissionMode==="workspace_write"&&state.workspaceDir?"workspace_write":"readonly";
+  state.permissionMode=data.prefs?.permissionMode==="workspace_write"?"workspace_write":"readonly";
 
   function syncWorkspaceUi(){
     const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
@@ -1175,10 +1167,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
     }
     if(pmBtn){
-      const writable=state.permissionMode==="workspace_write" && Boolean(state.workspaceDir);
+      const writable=state.permissionMode==="workspace_write";
       pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
       pmBtn.classList.toggle("is-write",writable);
-      pmBtn.title=writable?"允许在当前工作区内读写文件（点击切回只读）":"仅只读聊天，不修改本机文件（点击切换为读写工作区）";
+      pmBtn.title=writable?"已开启读写权限（点击切回只读）":"当前为只读模式（点击切换为读写）";
     }
   }
 
@@ -1212,20 +1204,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     };
   }
   if($("permToggleBtn")){
-    $("permToggleBtn").onclick=async()=>{
-      if(state.permissionMode==="workspace_write"){
-        state.permissionMode="readonly";
-        data.prefs.permissionMode="readonly";
-        save();syncWorkspaceUi();
-      }else{
-        if(!state.workspaceDir){
-          const ok=await pickWorkspaceFolder();
-          if(!ok)return;
-        }
-        state.permissionMode="workspace_write";
-        data.prefs.permissionMode="workspace_write";
-        save();syncWorkspaceUi();
-      }
+    $("permToggleBtn").onclick=()=>{
+      state.permissionMode=state.permissionMode==="workspace_write"?"readonly":"workspace_write";
+      data.prefs.permissionMode=state.permissionMode;
+      save();
+      syncWorkspaceUi();
+      showToast(state.permissionMode==="workspace_write"?"已切换为「读写」模式":"已切换为「只读」模式","info",1800);
     };
   }
   syncWorkspaceUi();save();
@@ -1239,7 +1223,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
   // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
   state.workspaceDir=data.prefs?.workspaceDir||"";
-  state.permissionMode=data.prefs?.permissionMode==="workspace_write"&&state.workspaceDir?"workspace_write":"readonly";
+  state.permissionMode=data.prefs?.permissionMode==="workspace_write"?"workspace_write":"readonly";
 
   function syncWorkspaceUi(){
     const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
@@ -1250,10 +1234,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
     }
     if(pmBtn){
-      const writable=state.permissionMode==="workspace_write" && Boolean(state.workspaceDir);
+      const writable=state.permissionMode==="workspace_write";
       pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
       pmBtn.classList.toggle("is-write",writable);
-      pmBtn.title=writable?"允许在当前工作区内读写文件（点击切回只读）":"仅只读聊天，不修改本机文件（点击切换为读写工作区）";
+      pmBtn.title=writable?"已开启读写权限（点击切回只读）":"当前为只读模式（点击切换为读写）";
     }
   }
 
@@ -1287,20 +1271,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     };
   }
   if($("permToggleBtn")){
-    $("permToggleBtn").onclick=async()=>{
-      if(state.permissionMode==="workspace_write"){
-        state.permissionMode="readonly";
-        data.prefs.permissionMode="readonly";
-        save();syncWorkspaceUi();
-      }else{
-        if(!state.workspaceDir){
-          const ok=await pickWorkspaceFolder();
-          if(!ok)return;
-        }
-        state.permissionMode="workspace_write";
-        data.prefs.permissionMode="workspace_write";
-        save();syncWorkspaceUi();
-      }
+    $("permToggleBtn").onclick=()=>{
+      state.permissionMode=state.permissionMode==="workspace_write"?"readonly":"workspace_write";
+      data.prefs.permissionMode=state.permissionMode;
+      save();
+      syncWorkspaceUi();
+      showToast(state.permissionMode==="workspace_write"?"已切换为「读写」模式":"已切换为「只读」模式","info",1800);
     };
   }
   syncWorkspaceUi();save();
