@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>面向 Windows 的本地多智能体（Multi-Agent）对话与流水线协同桌面工作台</strong>
+  <strong>面向 Windows 和 Android 的本地多智能体（Multi-Agent）对话与流水线协同桌面工作台</strong>
 </p>
 
 <p align="center">
@@ -16,6 +16,19 @@
 </p>
 
 ---
+
+## 双端下载
+
+| 平台 | 下载 | 使用方法 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | [MobiRail-Windows-x64.zip](https://github.com/ahuqaq-fu/mobirail/releases/download/v1.0.0/MobiRail-Windows-x64.zip) | 完整解压，进入 mobirail 文件夹，运行 mobirail.exe。保留同目录的资源文件。 |
+| Android 8.0 及以上 | [MobiRail.apk](https://github.com/ahuqaq-fu/mobirail/releases/download/v1.0.0/MobiRail.apk) | 在手机上安装或覆盖升级。手机端需要连接运行中的电脑版。 |
+
+[SHA-256 文件校验值](https://github.com/ahuqaq-fu/mobirail/releases/download/v1.0.0/SHA256SUMS.txt) · [版本记录](https://github.com/ahuqaq-fu/mobirail/releases/tag/v1.0.0)
+
+首次连接时，在电脑的「设置 → 手机连接」生成配对码。手机点击「扫码配对」，核对两端编号，按需授予权限。请勿分享配对码。
+
+模型服务需要自行配置或登录。选择付费 API 时，费用按对应服务商的规则结算。
 
 ## 核心特性
 
@@ -50,6 +63,7 @@
 ├── frontend/               # 零构建依赖的原生桌面前端（HTML / CSS / JS）
 ├── skills_builtin/         # 内置岗位说明书模板
 ├── assets/                 # 应用图标资源
+├── mobile/android/         # Android 客户端与测试
 ├── build/                  # Windows PyInstaller --onedir 打包脚本
 └── tests/                  # 单元测试与 UI 回归测试
 ```
@@ -72,10 +86,15 @@ python -m playwright install chromium
 ## 构建 Windows 独立桌面版
 
 ```powershell
+python -m pip install pyinstaller
 python build/build_windows.py
 ```
 
 构建产物默认输出至 `dist/mobirail/`（采用 `--onedir --noconsole` 打包，避免单文件自解压误报）。
+
+## 构建安卓客户端
+
+使用 Android Studio 打开 `mobile/android`，配置 JDK 17、Android SDK 35 和兼容的 Gradle 版本，同步后构建 APK。自行构建的版本使用自己的签名，无法直接覆盖不同签名的安装包。
 
 ## 快捷键一览
 

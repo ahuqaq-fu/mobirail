@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="dsh-token" content="__DSH_TOKEN__" />
   <title>mobirail · 任务工作台</title>
-  <link rel="icon" type="image/x-icon" href="/static/favicon.ico" />
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=14" />
   <link rel="stylesheet" href="/static/style.css" />
-  <link rel="stylesheet" href="/static/desk.css?v=20261227j">
+  <link rel="stylesheet" href="/static/desk.css?v=setting16">
 </head>
 <body>
   <aside id="deskSide"><div id="deskBrand"></div><section class="neo-card pod-history pod-span-12" id="plHistoryPod" data-flip-id="pl-pod-history" aria-label="历史问题与成果档案">
@@ -38,12 +38,12 @@
 <button id="veil" aria-label="关闭侧栏"></button>
 <div id="deskBar"><button id="menuDesk" aria-label="切换侧栏"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg></button><strong id="deskTitle"></strong><span id="deskStatusPill" class="desk-status-pill" hidden></span><span id="network" role="status"></span><button type="button" id="organize">整理</button><button type="button" id="inspect">任务详情</button></div>
 <dialog id="sortTask"><form method="dialog"><h2>整理任务</h2><p class="dialog-hint">分组与别名仅保存在本机，不会修改后端任务或目录权限。</p><label>本机别名<input id="alias" maxlength="64" placeholder="保留原始标题"></label><label>所属项目<select id="destination"></select></label><label class="dialog-check"><input type="checkbox" id="pin"> 置顶任务</label><div><button value="cancel">取消</button><button value="save" class="btn-neo btn-neo-primary">保存</button></div></form></dialog>
-<aside id="inspector"><nav role="tablist" aria-label="右侧面板视图"><button type="button" role="tab" data-pane="flow">工作流</button><button type="button" role="tab" data-pane="monitor">多任务</button><button type="button" role="tab" data-pane="outputs">成果</button><button type="button" role="tab" data-pane="records">日志</button><button type="button" id="hideInfo" aria-label="收起右侧栏">×</button></nav><section id="flow"></section><section id="monitor" hidden></section><section id="outputs" hidden></section><section id="records" hidden><div id="recordsFilterBar" class="records-filter-bar"><select id="recordsSlotFilter" aria-label="按岗位筛选日志"><option value="">全部岗位</option></select><select id="recordsAgentFilter" aria-label="按执行器筛选日志"><option value="">全部执行器</option></select></div><div id="recordsBody" class="records-body">暂无执行记录</div><button type="button" id="recordsNewBtn" class="records-new-btn" hidden>↓ 有新进展</button></section></aside>
+<aside id="inspector"><nav role="tablist" aria-label="右侧面板视图"><button type="button" role="tab" data-pane="flow">工作流</button><button type="button" role="tab" data-pane="monitor">运行任务</button><button type="button" role="tab" data-pane="outputs">成果</button><button type="button" role="tab" data-pane="records">日志</button><button type="button" id="hideInfo" aria-label="收起右侧栏">×</button></nav><section id="flow"></section><section id="monitor" hidden></section><section id="outputs" hidden></section><section id="records" hidden><div id="recordsFilterBar" class="records-filter-bar"><select id="recordsSlotFilter" aria-label="按岗位筛选日志"><option value="">全部岗位</option></select><select id="recordsAgentFilter" aria-label="按执行器筛选日志"><option value="">全部执行器</option></select></div><div id="recordsBody" class="records-body">暂无执行记录</div><button type="button" id="recordsNewBtn" class="records-new-btn" hidden>↓ 有新进展</button></section></aside>
 <div class="bento-shell"><nav id="railNav" aria-label="主导航"><button data-page="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a2 2 0 0 1 2 2v14H4V6a2 2 0 0 1 2-2M9 2h6M8 12l3 3 5-6"/></svg>任务进度</button><button data-page="workflow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2h6v5H9zM12 7v5M5 16v-4h14v4M2 16h6v5H2zM16 16h6v5h-6z"/></svg>岗位安排</button><button data-page="agents"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM6 9l3 3-3 3M12 15h5"/></svg>执行器</button><button data-page="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3l1-2h4l1 2 3 2 3 1 1 4-2 2 2 2-1 4-3 1-3 2-1 2h-4l-1-2-3-2-3-1-1-4 2-2-2-2 1-4 3-1z M16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0"/></svg>设置</button></nav>
     <!-- 顶部 Neobrutalist 状态导航栏 -->
     <header class="bento-topbar neo-card">
       <div class="topbar-brand">
-        <img src="/static/app_icon.png" alt="mobirail" class="brand-squircle" width="40" height="40" />
+        <img src="/static/app_icon.png?v=14" alt="mobirail" class="brand-squircle" width="40" height="40" />
         <div class="brand-meta">
           <div class="brand-title-row">
             <h1 class="brand-title">mobirail</h1>
@@ -229,8 +229,8 @@
         <section class="neo-card pod-toolbox pod-span-12" data-flip-id="dev-pod-toolbox" aria-label="执行器舱">
           <div class="pod-head">
             <div>
-              <h2 class="pod-title">执行器</h2>
-              <p class="pod-sub">在工作流中可将执行器拖到岗位卡片。</p>
+              <h2 class="pod-title">模型与账号</h2>
+              <p class="pod-sub">点击头像可自定义。实测问答可能消耗账号额度。</p>
             </div>
             <div class="head-actions">
               <button type="button" class="btn-neo btn-neo-soft btn-xs" id="refreshAgentsBtn">刷新</button>
@@ -571,7 +571,7 @@
             <strong class="discover-stat-value" id="sumDownloadedCount">0</strong>
           </div>
           <div class="discover-stat-card stat-cli">
-            <span class="discover-stat-label">命令行执行器</span>
+            <span class="discover-stat-label">CLI 执行器</span>
             <strong class="discover-stat-value" id="sumCliCount">0</strong>
           </div>
           <div class="discover-stat-card stat-dedicated">
@@ -652,11 +652,11 @@
             </div>
           </div>
 
-          <!-- 分组 3：命令行执行器（不计入模型数） -->
+          <!-- 分组 3：CLI 执行器（不计入模型数） -->
           <div class="discover-group">
             <div class="discover-group-head">
               <div>
-                <span class="group-title">命令行执行器（免密钥官方 CLI）</span>
+                <span class="group-title">CLI 执行器（免密钥官方 CLI）</span>
                 <span class="group-subhint">独立执行器通道，不计入模型数</span>
               </div>
               <span class="group-count" id="countCli">0 项</span>
@@ -689,7 +689,7 @@
               <div class="form-row">
                 <label for="cliTransport">接入方式</label>
                 <select id="cliTransport" class="neu-input neu-input-sm" aria-describedby="acpHelp">
-                  <option value="cli">命令行（CLI，原有方式）</option>
+                  <option value="cli">CLI（CLI，原有方式）</option>
                   <option value="codex_server">Codex 原生服务（只读）</option><option value="acp">智能体客户端协议（ACP v1）</option>
                 </select>
                 <small id="acpHelp" hidden>只使用已信任的 ACP 程序。Antigravity 填 agy，启动参数留空即可。每步独立会话，额外权限请求将拒绝。连接测试只做握手。</small>
@@ -757,11 +757,11 @@
   </div>
 
   <!-- 弹窗 2：手机扫码遥控 -->
-  <div class="modal-backdrop hidden" id="mobileRemoteModal" role="dialog" aria-modal="true" aria-labelledby="mobileModalTitle">
+  <div class="modal-backdrop hidden" id="mobileRemoteModal" role="region" aria-labelledby="mobileModalTitle">
     <div class="modal-card neo-card modal-wide">
       <div class="modal-head settings-modal-head">
         <div class="settings-head-left">
-          <button type="button" class="settings-back-btn" id="settingsBackBtn">← 返回</button>
+
           <span id="mobileModalTitle" class="settings-head-title">设置</span>
           <span id="settingsSaveState" class="settings-save-state" aria-live="polite"></span>
         </div>
@@ -773,7 +773,8 @@
 
       <div class="settings-layout">
         <aside class="settings-sidebar" aria-label="设置分类">
-          <nav id="settingsNav">
+          <button type="button" class="settings-back-btn" id="settingsBackBtn">← 返回任务</button>
+          <nav id="settingsNav" aria-label="设置分类">
             <button type="button" data-sc="general" class="active">常规</button>
             <button type="button" data-sc="projects">项目分组</button>
             <button type="button" data-sc="mobile">手机连接</button>
@@ -785,7 +786,7 @@
           <section id="settingsExtraPanels" class="settings-extra-panels"></section>
           <section id="displayPanel" hidden></section>
       <div id="ntfyFeedbackBanner" class="feedback-banner hidden"></div>
-      <details id="phoneHub" class="mobile-section" name="mobile-section" open>
+      <details id="phoneHub" class="mobile-section" open>
         <summary>安卓应用配对</summary>
         <p>点击「生成配对码」，用手机上的 mobirail 扫码。核对两端编号后再授权。</p>
         <button class="btn-neo btn-neo-primary btn-xs" id="phoneIssue">生成配对码</button>
@@ -814,7 +815,7 @@
         <p id="probeStatus" role="status"></p>
       </details>
 
-      <details class="mobile-section" name="mobile-section" id="mobilePairingSection">
+      <details class="mobile-section" id="mobilePairingSection">
       <summary>ntfy 通知与指令（可选）</summary>
       <div class="qr-tabs" role="tablist">
         <button type="button" class="qr-tab active" data-qr-mode="https" role="tab" aria-selected="true">通用扫码（推荐）</button>
@@ -922,8 +923,8 @@
   <dialog class="modal-card neo-card modal-wide quota-dialog" id="quotaDialog" aria-labelledby="quotaTitle">
     <div class="modal-head">
       <div>
-        <h2 id="quotaTitle">额度来源</h2>
-        <p class="modal-sub">按接入配置显示来源，剩余额度以服务方为准。</p>
+        <h2 id="quotaTitle">用量明细</h2>
+        <p class="modal-sub">按接入配置列出来源，未获取服务商账单。</p>
       </div>
       <form method="dialog"><button class="btn-neo btn-neo-soft btn-xs" autofocus>关闭</button></form>
     </div>
@@ -946,8 +947,8 @@
   <script src="/static/copy_mapping.js"></script>
   <script src="/static/flip_animator.js"></script>
   <script src="/static/desk_timeline.js?v=20261227k"></script>
-  <script src="/static/desk.js?v=20261227k"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/desk.js?v=setting16"></script>
+  <script src="/static/app.js?v=20261227p"></script>
 <dialog id="fileRules">
   <form id="fileRuleForm" class="neu-form-stack">
     <strong>本地附件读取</strong>

@@ -1195,7 +1195,9 @@
       const name = document.createElement("dt");
       const source = document.createElement("dd");
       name.textContent = toolDisplayName(agent);
-      source.textContent = toolQuotaSource(agent);
+      const cfg=agent.endpoint_config||{};
+      const route=({web_playwright:"网页端",official_api:"API",cli_mcp:"CLI",local_http:"本机服务"})[agent.adapter_type]||"待核实";
+      source.textContent = route+" · 配置模型 "+(cfg.model_name||"自动或未指定")+" · "+toolQuotaSource(agent)+"。实际模型、套餐与本次扣费待核实。";
       row.append(name, source);
       list.append(row);
     }
@@ -1237,6 +1239,7 @@
           return `
           <div class="tool-chip-card ${a.status === "disabled" ? "is-disabled" : ""}" draggable="true" data-drag-agent="${escHtml(a.agent_id)}" data-flip-id="tool-${escHtml(a.agent_id)}">
             <div class="tool-chip-top">
+              <button type="button" data-act="avatar" title="更换或恢复头像" aria-label="更换或恢复头像" data-id="${escHtml(a.agent_id)}">${desk?.modelBadge(a.agent_id,a.display_name)||""}</button>
               <span class="status-dot ${statusCls}"></span>
               <div class="tool-chip-name" title="${escHtml(name)}">${escHtml(name)}</div>
             </div>
@@ -1274,6 +1277,7 @@
           e.stopPropagation();
           const agent = state.allAgents.find((x) => x.agent_id === btn.dataset.id);
           if (!agent) return;
+          if(btn.dataset.act==="avatar"){desk?.changeAvatar(agent);return}
           if(btn.dataset.act==="files"){
             const cfg=agent.endpoint_config||{};
             $("fileRules").dataset.agent=agent.agent_id;
@@ -2502,7 +2506,7 @@
   // -------- 双视图切换 + 流水线视图渲染 --------
   function highlight(page){
     document.body.dataset.page=page;
-    document.querySelectorAll("#railNav button").forEach(b=>{
+    document.querySelectorAll("#railNav button,#modelNav button").forEach(b=>{
       if(b.dataset.page===page)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
     });
   }
@@ -3100,7 +3104,7 @@
     initDetailDrawer();
     initWorkbench();
     initHistoryPanels();initRail();
-    desk = createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM});
+    desk = createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM,openHistoryTask});
     initMobileRemoteModal();
     initViewModeAndSettings();
 

@@ -1,4 +1,4 @@
-function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM}){
+function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM,openHistoryTask}){
   const body=document.body, nav=$("railNav"), project=$("project"), key="mobirail.desk.v1";
   const TL=window.DESK_TIMELINE||{};
   const narrow=()=>innerWidth<960;
@@ -56,8 +56,33 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   // 底部统一放：工作流 / 执行器 / 设置 + 连接状态小点
   const footBar=document.createElement("div");
   footBar.className="foot-nav-row";
-  if(wfBtn)footBar.append(wfBtn);
-  if(agBtn)footBar.append(agBtn);
+  const switcher=document.createElement("nav");
+  switcher.id="modelNav";
+  switcher.setAttribute("aria-label","模型工作流安排");
+  wfBtn.textContent="岗位分工";
+  agBtn.textContent="接入管理";
+  const usageBtn=document.createElement("button");
+  usageBtn.type="button";usageBtn.textContent="用量明细";
+  usageBtn.onclick=()=>$("headerStats").click();
+  switcher.append(wfBtn,agBtn,usageBtn);
+  $("developerView").prepend(switcher);
+  const modeBar=document.createElement("nav");
+  modeBar.id="modeBar";
+  modeBar.innerHTML='<button id="taskMode" type="button">任务进度</button><button type="button" id="modelMode">模型工作流安排</button>';
+  $("deskTitle").before(modeBar);
+  $("taskMode").onclick=()=>tkBtn.click();
+  $("modelMode").onclick=()=>wfBtn.click();
+  let archiveOnly=false;
+  const manage=document.createElement("button");
+  manage.type="button";manage.textContent="已归档";manage.id="archiveSwitch";
+  manage.setAttribute("aria-pressed","false");
+  manage.onclick=()=>{
+    archiveOnly=!archiveOnly;
+    manage.setAttribute("aria-pressed",String(archiveOnly));
+    manage.textContent=archiveOnly?"返回最近":"已归档";
+    renderHistoryPanels();
+  };
+  footBar.append(manage);
   if(stBtn)footBar.append(stBtn);
   const footDot=document.createElement("span");
   footDot.id="deskFootDot";footDot.className="foot-health-dot";footDot.title="本机已连接";
@@ -66,7 +91,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
   $("flow").append(document.querySelector(".pod-progress"));
   $("deskBar").append($("devOpenTaskBtn"));
-  $("inspect").textContent="工作流 / 监视";
+  $("inspect").textContent="运行任务";
 
   searchToggle.onclick=()=>{
     const open=filterDrawer.classList.toggle("open");
@@ -99,7 +124,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   // ---------------- 本机存储（默认纯净浅色白底，支持深色切换） ----------------
   let data={version:1,groups:[],items:{},collapsed:{},prefs:{colorScheme:"light",fontSize:"15",fontFamily:"yahei",customFont:"",density:"normal",autoInspect:false}};
   let volatile=false, current="", logs=[], cursor=0, busy=false, needActionOnly=false;
-  let lastTaskIdBeforeSettings="";
+  let taskScroll=0,historyScroll=0;
+  function rememberTaskView(){
+    if(body.dataset.page==="settings")return;
+    taskScroll=window.scrollY;
+    historyScroll=$("plHistoryList").scrollTop;
+  }
   let recordsAutoFollow=true, recordsUnread=0, lastRenderedTimelineSig="";
 
   try{
@@ -341,7 +371,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   };
   $("sortTask").onclose=function(){
     if(this.returnValue!=="save")return;
-    data.items[this.dataset.id]={alias:$("alias").value.trim(),pin:$("pin").checked,group:$("destination").value};
+    data.items[this.dataset.id]={...meta(this.dataset.id),alias:$("alias").value.trim(),pin:$("pin").checked,group:$("destination").value};
     save();renderProjectTree();renderHistoryPanels();refresh();
   };
   $("deskTitle").ondblclick=()=>{
@@ -365,7 +395,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const willOpen=!body.classList.contains("inspectOpen");
     lastDrawerTrigger=willOpen?$("inspect"):null;
     body.classList.toggle("inspectOpen",willOpen);
-    if(willOpen){renderMonitorPane();refreshExternalSessions();}
+    if(willOpen){selectedExtId="";document.querySelector('#inspector [data-pane="monitor"]').click();}
   };
   $("hideInfo").onclick=hide;
 
@@ -453,8 +483,8 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const all=state.historyTasks||[];
     const waiting=all.filter(t=>t.status==="waiting_approval");
     const running=all.filter(t=>t.status==="running"||t.status==="queued"||t.status==="paused");
-    const failed=all.filter(t=>t.status==="failed");
-    const recentDone=all.filter(t=>t.status==="completed"||t.status==="succeeded").slice(0,4);
+
+
 
     // 外部会话按活跃度分层：运行中或 1 小时内活跃置顶，超过 1 小时的老会话折叠
     const activeExt=extSessions.filter(s=>s.status==="running" || (s.age_sec||0)<3600);
@@ -485,12 +515,17 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       const rows=list.map(t=>{
         const name=meta(t.task_id).alias||t.original_prompt||"未命名任务";
         const stepInfo=(t.steps&&t.step)?`第 ${t.step}/${t.steps.length} 步 · ${t.steps[t.step-1]||""}`:(CM?CM.mapStatus(t.status):t.status);
+        const task=t.task_id===state.activeTaskId?state.activeTaskData:null;
+        const step=task?.envelope?.workflow_snapshot?.[Number(t.step)-1];
+        const assigned=state.allAgents.find(a=>a.agent_id===(step?.bound_agent_id||t.agent_id));
+        const author=state.allAgents.find(a=>a.agent_id===t.author_agent);
+        const executor=assigned?.display_name||author?.display_name||t.author_agent||"";
         const activeCls=state.activeTaskId===t.task_id&&body.dataset.detail==="view"?" is-current":"";
         return `<button type="button" class="mon-row tone-${tone}${activeCls}" data-mon-id="${esc(t.task_id)}">
           <span class="mon-dot tone-${tone}"></span>
           <span class="mon-info">
             <strong>${esc(name)}</strong>
-            <small>${esc(stepInfo)}</small>
+            <small>${esc(stepInfo)}</small>${executor?`<small>${assigned?"岗位配置":"最近执行"} · ${esc(executor)}</small>`:""}
           </span>
         </button>`;
       }).join("");
@@ -498,11 +533,9 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     };
 
     const html=[
-      extHtml,
+      renderGroup("正在运行",running,"run")||'<div class="scan-empty">暂无运行中的任务</div>',
       renderGroup("待审批",waiting,"warn"),
-      renderGroup("MobiRail 执行中",running,"run"),
-      renderGroup("异常 / 失败",failed.slice(0,6),"err"),
-      renderGroup("最近完成",recentDone,"ok"),
+      extHtml?'<details class="other-sessions"><summary>其他客户端会话</summary>'+extHtml+'</details>':"",
     ].filter(Boolean).join("");
 
     pane.innerHTML=html||'<div class="scan-empty">当前没有可监视的任务。</div>';
@@ -521,8 +554,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const row=e.target.closest("[data-mon-id]");
     if(!row)return;
     const tid=row.dataset.monId;
-    const btn=document.querySelector(`[data-history-id="${CSS.escape(tid)}"] [data-hist-act="view"]`);
-    if(btn)btn.click();
+    openHistoryTask(tid);
     if(innerWidth<1280)hide();
   });
 
@@ -542,7 +574,8 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   let userPickedMode=false;
   function ensureDefaultDirectModel(){
     if(userPickedMode)return;
-    const active=(state.allAgents||[]).filter(a=>a.status!=="disabled" && a.enabled!==false);
+    const active=(state.allAgents||[]).filter(a=>a.status!=="disabled" && a.enabled!==false &&
+      a.adapter_type!=="official_api" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"));
     if(!active.length)return;
     // 优先选已验证可用的本机非 GPT 模型作为默认直出模型
     const pref=active.find(a=>/gemini/i.test(a.display_name||"") && a.adapter_type==="cli_mcp")
@@ -567,7 +600,8 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     if(!pop)return;
     ensureDefaultDirectModel();
     const slots=(state.slots||[]).filter(s=>s.enabled!==false);
-    const activeAgents=(state.allAgents||[]).filter(a=>a.status!=="disabled" && a.enabled!==false);
+    const activeAgents=(state.allAgents||[]).filter(a=>a.status!=="disabled" && a.enabled!==false &&
+        (a.adapter_type!=="web_playwright" || (a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"))));
     const isWf=!state.selectedDirectAgentId;
 
     const agentOptions=activeAgents.map(a=>{
@@ -575,7 +609,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       const picked=state.selectedDirectAgentId===a.agent_id;
       return `<button type="button" class="wp-mode-opt${picked?" active":""}" data-pick-agent="${esc(a.agent_id)}">
         <span>${esc(label)}</span>
-        <small>${picked?"已选":""}</small>
+        <small>${a.adapter_type==="official_api"?"付费 API · ":""}${picked?"已选":""}</small>
       </button>`;
     }).join("");
 
@@ -695,12 +729,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   $("newTask").onclick=()=>{tasks();hide();closeSide();showEditor();renderHistoryPanels();};
   for(const b of [wfBtn,agBtn,stBtn,tkBtn].filter(Boolean)){
     b.addEventListener("click",()=>{
-      if(b.dataset.page==="settings" && current)lastTaskIdBeforeSettings=current;
       closeSide();hide();
     });
   }
   $("openMobileRemoteBtn").addEventListener("click",()=>{
-    if(current)lastTaskIdBeforeSettings=current;
     closeSide();
   });
   $("plHistoryList").addEventListener("click",e=>{
@@ -732,6 +764,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const isPinned=Boolean(meta(taskId).pin);
     taskMenu.innerHTML=`
       <button type="button" role="menuitem" data-mact="pin">${isPinned?"取消置顶":"置顶任务"}</button>
+      <button type="button" role="menuitem" data-mact="archive"${isLive?" disabled":""}>${meta(taskId).archived?"取消归档":"归档任务"}</button>
       <button type="button" role="menuitem" data-mact="organize">整理 / 重命名</button>
       <button type="button" role="menuitem" data-mact="reuse">重新发起</button>
       <button type="button" role="menuitem" data-mact="export">导出 Markdown</button>
@@ -772,6 +805,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const tid=menuTaskId;
     const act=btn.dataset.mact;
     closeTaskMenu();
+    if(act==="archive"){
+      if(live.has(state.historyTasks.find(t=>t.task_id===tid)?.status))return;
+      const m=meta(tid);
+      data.items[tid]={...m,archived:!m.archived};
+      save();renderHistoryPanels();renderProjectTree();return;
+    }
     if(act==="pin"){
       const m=Object.assign({},meta(tid));
       m.pin=!m.pin;
@@ -896,7 +935,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     finally{busy=false;if(current!==id)updateEvents();}
   }
 
-  const names={workflow:"岗位安排",agents:"执行器",settings:"设置"};
+  const names={workflow:"",agents:"",settings:"设置"};
   const text=(id,value)=>{const el=$(id);if(el&&el.textContent!==value)el.textContent=value;};
 
   // ---------------- 主对话流：成员完成到哪一步，就自然逐条反馈到哪一步（无硬卡片套框） ----------------
@@ -916,6 +955,40 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     });
   }
 
+  function modelBadge(id,name=""){
+    const src=data.prefs.avatars?.[id];
+    if(typeof src==="string" && /^data:image\/png;base64,[a-z0-9+/=]+$/i.test(src))
+      return '<img class="mr-face" alt="" src="'+src+'">';
+    const marks=[[/gemini/i,"✦","#2265d0"],[/deepseek/i,"◒","#2877bf"],[/codex/i,"⌘","#147560"],
+      [/antigravity|agy/i,"△","#803cc0"],[/claude/i,"✳","#b74d22"],[/kimi/i,"◈","#374bb3"],
+      [/豆包|doubao/i,"☁","#087ea8"],[/千问|qwen/i,"⬡","#7250c4"],[/workbuddy/i,"◉","#785225"]];
+    const [,symbol,color]=marks.find(([rx])=>rx.test(name))||[null,"◇","#566686"];
+    return `<span class="mr-face" aria-hidden="true" style="background:${color}">${symbol}</span>`;
+  }
+  async function changeAvatar(a){
+    const input=document.createElement("input");
+    input.type="file";input.accept="image/png,image/jpeg,image/webp";
+    input.onchange=async()=>{
+      const f=input.files[0];if(!f)return;
+      if(f.size>4194304||!["image/png","image/jpeg","image/webp"].includes(f.type))return showToast("请选择 4 MB 以内的 PNG、JPG 或 WebP","error");
+      try{
+        const bmp=await createImageBitmap(f),cv=document.createElement("canvas");
+        cv.width=cv.height=80;
+        const n=Math.min(bmp.width,bmp.height);
+        cv.getContext("2d").drawImage(bmp,(bmp.width-n)/2,(bmp.height-n)/2,n,n,0,0,80,80);
+        bmp.close();
+        data.prefs.avatars??={};data.prefs.avatars[a.agent_id]=cv.toDataURL();
+        save();lastRenderedTimelineSig="";renderHistoryPanels();refresh();
+        document.querySelectorAll("[data-act=avatar]").forEach(b=>{if(b.dataset.id===a.agent_id)b.innerHTML=modelBadge(a.agent_id,a.display_name)});
+      }catch{showToast("无法读取这张图片","error")}
+    };
+    if(data.prefs.avatars?.[a.agent_id] && confirm("恢复默认头像？选择取消可换一张图片。")){
+      delete data.prefs.avatars[a.agent_id];save();lastRenderedTimelineSig="";refresh();
+      document.querySelectorAll("[data-act=avatar]").forEach(b=>{if(b.dataset.id===a.agent_id)b.innerHTML=modelBadge(a.agent_id,a.display_name)});
+      return;
+    }
+    input.click();
+  }
   function renderThreadTimeline(t,slots){
     const box=$("deskThreadTimeline");
     if(!box)return;
@@ -984,6 +1057,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
       return `<article class="tl-step tl-feed-item tl-step-${esc(entry.status)}" data-entry-id="${esc(entry.id)}" data-timeline-idx="${entry.stepIndex??""}">
         <div class="tl-feed-meta">
+          ${modelBadge(entry.agentId,memberList||entry.agentName)}
           <span class="tl-feed-icon status-${esc(entry.status)}">${ic}</span>
           <strong>${esc(memberList||entry.agentName||"执行成员")}</strong>
           <span>· ${entry.stepTitle?esc(entry.stepTitle):"任务状态"}</span>
@@ -1152,134 +1226,14 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     $("prefFontFamily").onchange=(e)=>{
       data.prefs.fontFamily=e.target.value;
       $("prefCustomFont").hidden=e.target.value!=="custom";
-      applyPrefs();
-
-  // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
-  state.workspaceDir=data.prefs?.workspaceDir||"";
-  state.permissionMode=data.prefs?.permissionMode==="workspace_write"?"workspace_write":"readonly";
-
-  function syncWorkspaceUi(){
-    const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
-    if(wsBtn){
-      const folderName=state.workspaceDir?state.workspaceDir.split(/[\\/]/).filter(Boolean).pop():"";
-      wsBtn.textContent=folderName?`📁 ${folderName}`:"📁 工作区";
-      wsBtn.classList.toggle("is-active",Boolean(state.workspaceDir));
-      wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
-    }
-    if(pmBtn){
-      const writable=state.permissionMode==="workspace_write";
-      pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
-      pmBtn.classList.toggle("is-write",writable);
-      pmBtn.title=writable?"已开启读写权限（点击切回只读）":"当前为只读模式（点击切换为读写）";
-    }
-  }
-
-  async function pickWorkspaceFolder(){
-    try{
-      const res=await apiFetch("/api/system/pick-folder",{method:"POST"});
-      if(res && res.selected && res.file_path){
-        state.workspaceDir=res.file_path;
-        data.prefs.workspaceDir=res.file_path;
-        save();
-        syncWorkspaceUi();
-        return true;
-      }
-    }catch(err){
-      showToast(err.message||"选择文件夹失败","error");
-    }
-    return false;
-  }
-
-  if($("workspacePickBtn")){
-    $("workspacePickBtn").onclick=()=>pickWorkspaceFolder();
-    $("workspacePickBtn").oncontextmenu=(e)=>{
-      e.preventDefault();
-      if(!state.workspaceDir)return;
-      state.workspaceDir="";
-      state.permissionMode="readonly";
-      data.prefs.workspaceDir="";
-      data.prefs.permissionMode="readonly";
-      save();syncWorkspaceUi();
-      showToast("已清除工作区并切回只读","info",2000);
-    };
-  }
-  if($("permToggleBtn")){
-    $("permToggleBtn").onclick=()=>{
-      state.permissionMode=state.permissionMode==="workspace_write"?"readonly":"workspace_write";
-      data.prefs.permissionMode=state.permissionMode;
-      save();
-      syncWorkspaceUi();
-      showToast(state.permissionMode==="workspace_write"?"已切换为「读写」模式":"已切换为「只读」模式","info",1800);
-    };
-  }
-  syncWorkspaceUi();save();
+      applyPrefs();save();
       if(e.target.value==="custom")$("prefCustomFont").focus();
     };
     $("prefCustomFont").oninput=(e)=>{data.prefs.customFont=e.target.value;applyPrefs();save();};
     $("prefFontSize").oninput=(e)=>{
       data.prefs.fontSize=e.target.value;
       $("prefFontSizeVal").textContent=e.target.value+" px";
-      applyPrefs();
-
-  // 工作区与权限模式（对齐 Antigravity 底部简洁胶囊：工作区 + 只读/读写）
-  state.workspaceDir=data.prefs?.workspaceDir||"";
-  state.permissionMode=data.prefs?.permissionMode==="workspace_write"?"workspace_write":"readonly";
-
-  function syncWorkspaceUi(){
-    const wsBtn=$("workspacePickBtn"), pmBtn=$("permToggleBtn");
-    if(wsBtn){
-      const folderName=state.workspaceDir?state.workspaceDir.split(/[\\/]/).filter(Boolean).pop():"";
-      wsBtn.textContent=folderName?`📁 ${folderName}`:"📁 工作区";
-      wsBtn.classList.toggle("is-active",Boolean(state.workspaceDir));
-      wsBtn.title=state.workspaceDir?`当前工作区：${state.workspaceDir}（左键更换，右键清除）`:"选择工作区文件夹";
-    }
-    if(pmBtn){
-      const writable=state.permissionMode==="workspace_write";
-      pmBtn.textContent=writable?"🔓 读写":"🛡 只读";
-      pmBtn.classList.toggle("is-write",writable);
-      pmBtn.title=writable?"已开启读写权限（点击切回只读）":"当前为只读模式（点击切换为读写）";
-    }
-  }
-
-  async function pickWorkspaceFolder(){
-    try{
-      const res=await apiFetch("/api/system/pick-folder",{method:"POST"});
-      if(res && res.selected && res.file_path){
-        state.workspaceDir=res.file_path;
-        data.prefs.workspaceDir=res.file_path;
-        save();
-        syncWorkspaceUi();
-        return true;
-      }
-    }catch(err){
-      showToast(err.message||"选择文件夹失败","error");
-    }
-    return false;
-  }
-
-  if($("workspacePickBtn")){
-    $("workspacePickBtn").onclick=()=>pickWorkspaceFolder();
-    $("workspacePickBtn").oncontextmenu=(e)=>{
-      e.preventDefault();
-      if(!state.workspaceDir)return;
-      state.workspaceDir="";
-      state.permissionMode="readonly";
-      data.prefs.workspaceDir="";
-      data.prefs.permissionMode="readonly";
-      save();syncWorkspaceUi();
-      showToast("已清除工作区并切回只读","info",2000);
-    };
-  }
-  if($("permToggleBtn")){
-    $("permToggleBtn").onclick=()=>{
-      state.permissionMode=state.permissionMode==="workspace_write"?"readonly":"workspace_write";
-      data.prefs.permissionMode=state.permissionMode;
-      save();
-      syncWorkspaceUi();
-      showToast(state.permissionMode==="workspace_write"?"已切换为「读写」模式":"已切换为「只读」模式","info",1800);
-    };
-  }
-  syncWorkspaceUi();save();
+      applyPrefs();save();
     };
     $("prefDensity").onchange=(e)=>{data.prefs.density=e.target.value;applyPrefs();save();};
 
@@ -1312,6 +1266,17 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   function selectSettingsCategory(cat){
     buildSettingsExtraPanels();
     activeSettingsCat=cat;
+    $("settingsSearchInput").value="";
+    $("settingsMain").scrollTop=0;
+    for(const row of settingsExtra.querySelectorAll(".sc-row,.sc-danger-zone"))row.hidden=false;
+    const mobile=cat==="mobile";
+    const rights=$("mobileRemoteModal").querySelector(".abilities");
+    if(rights)rights.hidden=!mobile;
+    $("mobileModalTitle").textContent=settingsNav.querySelector('[data-sc="'+cat+'"]').textContent;
+    for(const b of settingsNav.children){
+      if(b.dataset.sc===cat)b.setAttribute("aria-current","page");
+      else b.removeAttribute("aria-current");
+    }
     if(settingsNav){
       for(const b of settingsNav.children)b.classList.toggle("active",b.dataset.sc===cat);
     }
@@ -1345,6 +1310,11 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       buildSettingsExtraPanels();
       const q=e.target.value.trim().toLowerCase();
       if(!q){selectSettingsCategory(activeSettingsCat);return;}
+      $("mobileModalTitle").textContent="搜索结果";
+      $("settingsMain").scrollTop=0;
+      const rights=$("mobileRemoteModal").querySelector(".abilities");
+      if(rights)rights.hidden=!rights.textContent.includes(q);
+      $("phoneIssue").hidden=!$("phoneHub").textContent.toLowerCase().includes(q);
       for(const p of settingsExtra.querySelectorAll("[data-sc-panel]"))p.hidden=false;
       for(const row of settingsExtra.querySelectorAll(".sc-row,.sc-danger-zone")){
         const hay=(row.dataset.search||"")+" "+(row.textContent||"");
@@ -1357,17 +1327,28 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       }
     };
   }
+  document.addEventListener("click",e=>{if(e.target.closest('[data-page="settings"],#openMobileRemoteBtn'))rememberTaskView()},true);
   if($("settingsBackBtn")){
     $("settingsBackBtn").onclick=()=>{
+      $("settingsSearchInput").value="";
       tasks();
-      if(lastTaskIdBeforeSettings){
-        const btn=document.querySelector(`[data-history-id="${CSS.escape(lastTaskIdBeforeSettings)}"] [data-hist-act="view"]`);
-        if(btn)btn.click();
-      }
+      requestAnimationFrame(()=>{
+        $("plHistoryList").scrollTop=historyScroll;
+        window.scrollTo(0,taskScroll);
+      });
     };
   }
 
+  let observedLive="";
   function syncSidebar(){
+    const activeIds=(state.historyTasks||[]).filter(t=>["running","queued"].includes(t.status)).map(t=>t.task_id).sort().join("|");
+    if(body.dataset.page==="tasks" && activeIds!==observedLive){
+      observedLive=activeIds;
+      if(activeIds && innerWidth>=1280 && !body.classList.contains("inspectOpen")){
+        body.classList.add("inspectOpen");
+        document.querySelector('#inspector [data-pane="monitor"]').click();
+      }
+    }
     const needCnt=(state.historyTasks||[]).filter(x=>x.status==="waiting_approval"||x.status==="failed").length;
     text("needActionBadge",String(needCnt));
     if($("needActionBtn"))$("needActionBtn").classList.toggle("has-items",needCnt>0);
@@ -1387,7 +1368,9 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
     const title=t?(m.alias||t.original_prompt||"任务详情").slice(0,80):"新任务";
     const folder=t?data.groups.find(g=>g.id===m.group):group();
-    text("deskTitle",names[page]||[folder?.name||"mobirail",title].filter(Boolean).join(" / "));
+    text("deskTitle",names[page]??[folder?.name,title].filter(Boolean).join(" / "));
+    $("taskMode").setAttribute("aria-pressed",String(page==="tasks"));
+    $("modelMode").setAttribute("aria-pressed",String(page==="agents"||page==="workflow"));
     $("organize").hidden=!id||page!=="tasks";
     $("inspect").hidden=page!=="tasks";
     if(page!=="tasks")hide();
@@ -1395,7 +1378,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const slots=(t?.envelope?.workflow_snapshot||state.slots||[]).filter(s=>s.enabled!==false);
     text("planHint","");
     text("workflowPreviewBtn",getModeLabel((state.slots||[]).filter(s=>s.enabled!==false)));
-    text("plManageStepsBtn","岗位安排"+(slots.length?" · "+slots.length:""));
+    text("plManageStepsBtn","模型工作流安排"+(slots.length?" · "+slots.length:""));
 
     const delivPod=document.querySelector('#pipelineView [data-flip-id="pl-pod-deliverable"]');
     const hasDeliverable=Boolean(view && t && (t.deliverable || (String(t.status).toLowerCase()==="completed" && t.summary)));
@@ -1454,7 +1437,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
   body.dataset.detail="edit";
   new MutationObserver(()=>{
-    if(body.dataset.page==="settings")selectSettingsCategory(activeSettingsCat);
+    if(body.dataset.page==="settings" && !$("settingsSearchInput").value)selectSettingsCategory(activeSettingsCat);
     refresh();
   }).observe(body,{attributes:true,attributeFilter:["data-page","data-detail"]});
 
@@ -1517,7 +1500,9 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     refresh,
     syncSidebar,
     closeSide,
+    modelBadge,changeAvatar,
     matches:t=>{
+      if(Boolean(meta(t.task_id).archived)!==archiveOnly)return false;
       if(needActionOnly && !(t.status==="waiting_approval"||t.status==="failed"))return false;
       return !project.value||(meta(t.task_id).group||"none")===project.value;
     },

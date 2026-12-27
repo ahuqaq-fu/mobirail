@@ -27,3 +27,13 @@ build/*.spec
 Thumbs.db
 .vscode/
 .idea/
+
+.gradle/
+local.properties
+mobile/android/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pem
