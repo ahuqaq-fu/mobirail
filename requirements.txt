@@ -1,0 +1,12 @@
+fastapi>=0.115.0
+uvicorn>=0.32.0
+httpx>=0.27.0
+pydantic>=2.10.0
+keyring>=25.5.0
+qrcode>=8.0
+pywebview>=5.0
+playwright>=1.45.0
+requests>=2.31.0
+
+iroh==1.2.0
+segno==1.6.6

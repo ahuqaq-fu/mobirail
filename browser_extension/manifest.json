@@ -1,0 +1,11 @@
+{
+ "manifest_version":3,
+ "name":"MobiRail 本机网页连接",
+ "description":"仅在手动连接后使用当前浏览器中的五个 AI 网站。",
+ "version":"1.0.0",
+ "permissions":["scripting"],
+ "host_permissions":["https://gemini.google.com/*","https://chat.deepseek.com/*","https://claude.ai/*","https://chatgpt.com/*","https://www.kimi.com/*","https://kimi.com/*"],
+ "action":{"default_title":"连接 MobiRail"},
+ "background":{"service_worker":"worker.js"},
+ "content_scripts":[{"matches":["http://127.0.0.1:12450/browser-link"],"js":["link.js"]}]
+}

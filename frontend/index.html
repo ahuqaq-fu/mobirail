@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="dsh-token" content="__DSH_TOKEN__" />
+  <title>mobirail · 任务工作台</title>
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico" />
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/desk.css?v=20261227f">
+</head>
+<body>
+  <aside id="deskSide"><div id="deskBrand"></div><section class="neo-card pod-history pod-span-12" id="plHistoryPod" data-flip-id="pl-pod-history" aria-label="历史问题与成果档案">
+          <div class="rail-title"><button class="btn-neo btn-neo-primary" id="newTask">＋ 新建任务</button></div>
+          <div class="rail-tools">
+            <div id="statusFilters" aria-label="筛选任务"><button>全部</button><button>进行中</button><button>只看失败</button></div>
+            <input type="search" id="plHistorySearch" class="neu-input" placeholder="搜索最近 80 条任务" aria-label="搜索最近 80 条任务">
+            <button type="button" class="btn-neo" id="plRefreshHistoryBtn" title="刷新任务" aria-label="刷新任务">↻</button>
+          </div>
+          <button type="button" id="needActionBtn" class="desk-need-action" aria-pressed="false" title="统计当前已加载范围内待审批与失败的任务">
+            <span class="need-action-dot" aria-hidden="true"></span>
+            <span class="need-action-label">需要处理</span>
+            <span id="needActionBadge" class="need-action-badge">0</span>
+          </button>
+          <div class="projects">
+            <label for="project">项目 · 仅本机</label>
+            <button type="button" id="renameGroup" title="重命名项目">编辑</button>
+            <button type="button" id="deleteGroup" title="删除项目分组" hidden>删除</button>
+            <button type="button" id="addGroup" aria-label="新建项目" title="新建本机项目">＋</button>
+            <select id="project" aria-label="本机项目筛选"></select>
+            <div id="projectTree" class="project-tree" role="tree" aria-label="本机项目分组树"></div>
+          </div>
+<div id="plHistoryCountBadge" class="rail-caption" aria-live="polite"></div>
+          <div id="plHistoryList" class="history-list-grid">
+            <div class="scan-empty">暂无历史问题记录，发起第一个任务后将自动保留在这里。</div>
+          </div>
+        </section><footer id="deskFoot"></footer></aside>
+<button id="veil" aria-label="关闭侧栏"></button>
+<div id="deskBar"><button id="menuDesk" aria-label="切换侧栏"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg></button><strong id="deskTitle"></strong><span id="deskStatusPill" class="desk-status-pill" hidden></span><span id="network" role="status"></span><button type="button" id="organize">整理</button><button type="button" id="inspect">任务详情</button></div>
+<dialog id="sortTask"><form method="dialog"><h2>整理任务</h2><p class="dialog-hint">分组与别名仅保存在本机，不会修改后端任务或目录权限。</p><label>本机别名<input id="alias" maxlength="64" placeholder="保留原始标题"></label><label>所属项目<select id="destination"></select></label><label class="dialog-check"><input type="checkbox" id="pin"> 置顶任务</label><div><button value="cancel">取消</button><button value="save" class="btn-neo btn-neo-primary">保存</button></div></form></dialog>
+<aside id="inspector"><nav role="tablist" aria-label="右侧面板视图"><button type="button" role="tab" data-pane="flow">工作流</button><button type="button" role="tab" data-pane="monitor">多任务</button><button type="button" role="tab" data-pane="outputs">成果</button><button type="button" role="tab" data-pane="records">日志</button><button type="button" id="hideInfo" aria-label="收起右侧栏">×</button></nav><section id="flow"></section><section id="monitor" hidden></section><section id="outputs" hidden></section><section id="records" hidden><div id="recordsFilterBar" class="records-filter-bar"><select id="recordsSlotFilter" aria-label="按岗位筛选日志"><option value="">全部岗位</option></select><select id="recordsAgentFilter" aria-label="按执行器筛选日志"><option value="">全部执行器</option></select></div><div id="recordsBody" class="records-body">暂无执行记录</div><button type="button" id="recordsNewBtn" class="records-new-btn" hidden>↓ 有新进展</button></section></aside>
+<div class="bento-shell"><nav id="railNav" aria-label="主导航"><button data-page="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a2 2 0 0 1 2 2v14H4V6a2 2 0 0 1 2-2M9 2h6M8 12l3 3 5-6"/></svg>任务进度</button><button data-page="workflow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2h6v5H9zM12 7v5M5 16v-4h14v4M2 16h6v5H2zM16 16h6v5h-6z"/></svg>岗位安排</button><button data-page="agents"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM6 9l3 3-3 3M12 15h5"/></svg>执行器</button><button data-page="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3l1-2h4l1 2 3 2 3 1 1 4-2 2 2 2-1 4-3 1-3 2-1 2h-4l-1-2-3-2-3-1-1-4 2-2-2-2 1-4 3-1z M16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0"/></svg>设置</button></nav>
+    <!-- 顶部 Neobrutalist 状态导航栏 -->
+    <header class="bento-topbar neo-card">
+      <div class="topbar-brand">
+        <img src="/static/app_icon.png" alt="mobirail" class="brand-squircle" width="40" height="40" />
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <h1 class="brand-title">mobirail</h1>
+            <span class="neo-badge badge-sun" id="appVersionBadge">mobirail</span>
+          </div>
+          <div class="engine-pill">
+            <span class="pulse-dot"></span>
+            <span>本机运行</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="filter-pills" id="filterPills" role="group" aria-label="按能力筛选执行器">
+          <button type="button" class="pill active" data-cap="all">全部</button>
+          <button type="button" class="pill" data-cap="text">写文字</button>
+          <button type="button" class="pill" data-cap="reasoning">想方案</button>
+          <button type="button" class="pill" data-cap="coding">写代码</button>
+          <button type="button" class="pill" data-cap="vision">看图片</button>
+          <button type="button" class="pill" data-cap="desktop">控电脑</button>
+          <button type="button" class="pill" data-cap="reporting">发汇报</button>
+        </div>
+        <button type="button" class="stats-chip" id="headerStats" aria-haspopup="dialog" aria-controls="quotaDialog" title="查看额度来源">已接入 0 个</button>
+      </div>
+
+      <div class="topbar-actions">
+        <button
+          type="button"
+          class="btn-view-switch"
+          id="quickViewToggleBtn"
+          title="快捷切换视图（快捷键 Ctrl + Shift + D）"
+        >
+          <span class="view-switch-dot"></span>
+          <span id="quickViewToggleText">流水线视图</span>
+          <span class="view-switch-kbd">Ctrl+Shift+D</span>
+        </button>
+        <button type="button" class="btn-neo btn-neo-soft btn-sm" id="openSettingsBtn">设置</button>
+        <button type="button" class="btn-neo btn-neo-dark btn-sm" id="openMobileRemoteBtn">
+          <span class="remote-dot"></span>
+          <span id="phoneBadge">设备管理</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 视图一：日常任务与成果 -->
+    <section id="pipelineView" class="pipeline-view" aria-label="流水线视图">
+      <button id="backToList" class="btn-neo">‹ 返回任务</button><div class="bento-12-grid">
+        <!-- 舱 1：主控任务舱（跨 7 列） -->
+        <section class="neo-card pod-task pod-span-7" data-flip-id="pl-pod-task" aria-label="主控任务舱">
+          <div id="welcome"><svg class="welcome-mark" width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="mrFlowA" x1="8" y1="16" x2="56" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="48%" stop-color="#818CF8"/><stop offset="100%" stop-color="#FB7185"/></linearGradient><linearGradient id="mrFlowB" x1="56" y1="16" x2="10" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34D399"/><stop offset="52%" stop-color="#60A5FA"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient></defs><path d="M22 20C14.8 20 10 25.4 10 32C10 38.6 14.8 44 22 44C30.4 44 33.6 20 42 20C49.2 20 54 25.4 54 32C54 38.6 49.2 44 42 44" stroke="url(#mrFlowA)" stroke-width="6.5" stroke-linecap="round"/><path d="M42 44C33.6 44 30.4 20 22 20" stroke="url(#mrFlowB)" stroke-width="6.5" stroke-linecap="round" opacity="0.92"/></svg><h2>今天要完成什么？</h2><p id="planHint"></p></div>
+<div id="requestText"></div>
+<div id="deskThreadTimeline" class="desk-thread-timeline" aria-label="任务执行时间线"></div><div class="pod-head">
+            <div class="pod-title-row">
+              <span class="neo-badge badge-coral">任务</span>
+              <h2 class="pod-title" id="plProgressHeadline">当前进度 0/4：尚未开始</h2>
+            </div>
+            <span class="neo-status-pill" id="plStatusPill">尚未开始</span>
+          </div>
+
+          <div class="pl-progress-track" aria-hidden="true">
+            <div class="pl-progress-fill" id="plProgressFill" style="width: 0%"></div>
+          </div>
+
+          <div id="plNoticeBanner" class="pl-notice-banner hidden" role="status"></div>
+
+          <div class="neu-form-stack" id="taskComposer">
+            <textarea
+              id="plPromptInput"
+              class="neu-input neu-textarea"
+              rows="3"
+              placeholder="想让电脑做什么？"
+            ></textarea>
+            <input
+              type="text"
+              hidden id="plExtraInput"
+              class="neu-input"
+              placeholder="补充要求（可选，如字数、格式、技术约束或参考资料）"
+            />
+            <div id="taskFiles">
+              <button type="button" title="添加附件" aria-label="添加附件" id="pickFiles" class="btn-neo btn-neo-soft">＋</button>
+              <span>可拖入文件或粘贴路径，拖动文件名可排序。仅分配给支持附件的本地执行器。</span>
+              <div id="fileRows"></div>
+            </div>
+            <div class="pod-actions-row">
+              <button type="button" class="btn-neo btn-neo-primary" id="plDispatchBtn" title="发布任务（Enter）" aria-label="发布任务"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
+              <button type="button" class="btn-neo btn-neo-mint hidden" id="plApproveBtn">批准并继续</button>
+              <button type="button" class="btn-neo btn-neo-sky hidden" id="plRetryBtn">重新发起任务</button>
+              <button type="button" class="btn-neo btn-neo-danger hidden" id="plStopBtn">停止任务</button>
+              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="plManageStepsBtn">岗位安排</button><button type="button" id="workflowPreviewBtn" class="desk-chip-btn" aria-expanded="false" aria-controls="workflowPreviewPopover">按工作流分工 ▾</button><button type="button" id="extraToggle" class="desk-chip-btn" aria-expanded="false">补充要求</button>
+              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="plRollbackBtn" disabled title="退回当前活跃任务的上一执行环节（仅步骤 ≥ 2 且运行/等待/暂停中可用）">返回上一步</button>
+            </div>
+            <div id="workflowPreviewPopover" class="workflow-preview-popover" hidden></div>
+          </div>
+        </section>
+
+        <!-- 舱 3：串联接力车道（跨 12 列） -->
+        <section class="neo-card pod-progress pod-span-5" data-flip-id="pl-pod-lane" aria-label="步骤进度">
+          <div class="pod-head">
+            <div>
+              <h3 class="pod-title">步骤进度</h3>
+            </div>
+            <div class="head-actions">
+              <span class="neo-badge badge-soft" id="plStepSummaryHint">共 4 步</span>
+            </div>
+          </div>
+          <div id="plRelayLane" class="pl-relay-lane"></div>
+        </section>
+
+        <!-- 舱 4：最终成果优先预览（跨 12 列） -->
+        <section class="neo-card pod-span-12" data-flip-id="pl-pod-deliverable" aria-label="最终成果预览">
+          <div class="pod-head">
+            <div>
+              <h3 class="pod-title">最终成果预览</h3>
+              <p class="pod-sub">验收无误后可直接复制或导出 Markdown 存档</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="plCopyDeliverableBtn">复制成果</button>
+              <button type="button" class="btn-neo btn-neo-mint btn-sm hidden" id="plArchiveBtn">导出 .md</button>
+            </div>
+          </div>
+          <div id="plDeliverableMarkdown" class="pl-md-preview">派发任务后，最终成果会以清晰排版展示在这里。</div>
+          <div id="deskContinueBar" class="desk-continue-bar" hidden>
+            <div class="continue-bar-row">
+              <textarea id="deskContinueInput" class="neu-input" rows="1" placeholder="继续输入要求，按 Enter 发送…"></textarea>
+              <button type="button" class="btn-neo btn-neo-primary" id="deskContinueBtn" title="继续发送（Enter）" aria-label="继续发送"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 舱 5：历史问题与成果档案（持久化保留，跨 12 列） -->
+        
+
+      </div>
+    </section>
+
+    <!-- 视图二：编排、执行器和诊断 -->
+    <main id="developerView" class="developer-view hidden" aria-label="开发者看板">
+      <div class="bento-12-grid" id="devBentoGrid">
+        <!-- 舱 1：主控任务舱（跨 7 列） -->
+        <header class="workbench-toolbar pod-span-12">
+          <h2>岗位安排</h2>
+          <span class="neo-status-pill" id="heroStatusPill">尚未开始</span>
+          <div class="head-actions">
+            <button type="button" class="btn-neo btn-neo-mint btn-xs hidden" id="approveTaskBtn">批准并继续</button>
+            <button type="button" class="btn-neo btn-neo-danger btn-xs hidden" id="forceStopTaskBtn">停止任务</button>
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" id="devOpenTaskBtn">返回任务</button>
+          </div>
+        </header>
+
+        <!-- 舱 5：流水线步骤流区（跨 12 列 · 三层渐进式披露 + 拖拽重排 + FLIP 过渡） -->
+        <section class="neo-card pod-steps pod-span-12" data-flip-id="dev-pod-steps" aria-label="流水线步骤流区">
+          <div class="pod-head">
+            <div>
+              <h2 class="pod-title">工作流顺序与分工</h2>
+              <p class="pod-sub">拖动岗位调整顺序。同框成员共享上游输入，全部完成后交接。</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="toggleAllStepsBtn">全部展开/收起</button>
+              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="addSlotBtn">+ 添加步骤</button>
+              <button type="button" class="btn-neo btn-neo-primary btn-sm" id="saveSlotsBtn">保存分工</button>
+            </div>
+          </div>
+
+          <div class="canvas-stage">
+            <div id="slotsContainer" class="slots-grid"></div>
+
+            <!-- 运行态防误触锁定遮罩 -->
+            <div id="canvasLockOverlay" class="canvas-lock-overlay hidden" aria-live="polite">
+              <div class="canvas-lock-badge">
+                <span class="lock-dot"></span>
+                <div>
+                  <div class="lock-title">任务执行中，步骤流已防误触锁定</div>
+                  <div class="lock-sub">如需调整，请等待完成或点击上方「停止任务」</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 执行器 -->
+        <section class="neo-card pod-toolbox pod-span-12" data-flip-id="dev-pod-toolbox" aria-label="执行器舱">
+          <div class="pod-head">
+            <div>
+              <h2 class="pod-title">执行器</h2>
+              <p class="pod-sub">在工作流中可将执行器拖到岗位卡片。</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn-neo btn-neo-soft btn-xs" id="refreshAgentsBtn">刷新</button>
+              <button type="button" class="btn-neo btn-neo-dark btn-xs" id="openAddToolBtn">本机发现</button>
+              <button type="button" class="btn-neo btn-neo-primary btn-xs" id="openApiEntry">接入 API</button>
+              <button type="button" class="btn-neo btn-neo-soft btn-xs" id="openWebEntry">网页端接入</button>
+            </div>
+          </div>
+
+          <div class="toolbox-matrix-wrap">
+            <!-- 置顶可拖拽：自动分配 -->
+            <div
+              class="tool-chip-card tool-chip-auto"
+              draggable="true"
+              data-drag-agent="__auto__"
+              data-flip-id="tool-__auto__"
+              title="拖入工作流的步骤卡片，按能力自动匹配与故障切换"
+            >
+              <div class="tool-chip-name">自动分配</div>
+            </div>
+
+            <!-- 动态渲染内置池与用户自定义执行器 -->
+            <div id="agentList" class="toolbox-matrix-grid"></div>
+          </div>
+
+          <div id="agentEmptyState" class="empty-box hidden">
+            <div class="empty-title">还没有添加执行器</div>
+            <p class="empty-desc">点击上方「+ 接入执行器」，支持云端品牌批量拉取、免密钥 CLI 及专属助手扫描。</p>
+            <button type="button" class="btn-neo btn-neo-dark btn-sm" id="emptyAddToolBtn">一键发现并接入执行器</button>
+          </div>
+        </section>
+
+        <!-- 舱 6：开发者实时调试与原始协议区（跨 12 列 · 完整保留全部调试字段） -->
+        <details class="neo-card pod-gateway pod-span-12" data-flip-id="dev-pod-gateway" aria-label="通知与指令舱">
+          <summary class="gateway-summary">
+            <span class="pod-title">通知与指令</span>
+            <div class="head-actions">
+              <span class="pin-security-badge is-locked" id="gatewayPinStatusBadge">未设 PIN · 已锁定</span>
+              <span class="ntfy-led" id="gatewayNtfyLed" title="ntfy 通信指示灯"></span>
+            </div>
+          </summary>
+
+          <div class="neu-form-stack gateway-controls">
+            <label class="field-caption" for="gatewayPinInput">指令口令（PIN） · 请用空格隔开 PIN 和指令</label>
+            <div class="pin-inline-box" style="margin-top:0">
+              <input id="gatewayPinInput" class="neu-input neu-input-sm" type="password" autocomplete="off" placeholder="请先设定 4~32 位个人 PIN" />
+              <button type="button" class="btn-neo btn-neo-soft btn-xs" id="gatewayTogglePinBtn">显示</button>
+              <button type="button" class="btn-neo btn-neo-mint btn-xs" id="gatewaySavePinBtn">保存 PIN</button>
+            </div>
+            <div class="gateway-meta-row">
+              <span class="hint-text" id="gatewayInterceptText">已安全拦截未授权消息：0 次</span>
+              <div class="mini-btn-group">
+                <button type="button" class="btn-neo btn-neo-sky btn-xs" id="gatewayTestPushBtn">测试推送</button>
+                <button type="button" class="btn-neo btn-neo-soft btn-xs" id="gatewayOpenQrBtn">频道与指令速查</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <section class="neo-card pod-live pod-span-12" data-flip-id="dev-pod-live" aria-label="运行进度与原始协议调试">
+          <div class="pod-head">
+            <div class="live-head-left">
+              <h2 class="pod-title">执行记录与诊断</h2>
+              <span class="neo-badge badge-soft" id="liveTaskBadge">暂无运行中的任务</span>
+            </div>
+          </div>
+
+          <div class="live-split">
+            <div class="live-pane">
+              <div class="pane-label">步骤执行流水（含状态枚举与耗时）</div>
+              <div id="liveTaskLogs" class="timeline-list">
+                <div class="timeline-empty">开始任务后，这里会实时显示每一步的状态枚举、执行器切换与耗时。</div>
+              </div>
+            </div>
+
+            <div class="live-pane live-pane-output">
+              <div class="pane-label">协议记录</div>
+              <details class="dev-envelope-box">
+                <summary>展开原始 JSON 信封 / version / author / lock_state</summary>
+                <pre id="devRawEnvelope" class="blackbox-code">{}</pre>
+              </details>
+              <details class="dev-envelope-box">
+                <summary>展开原始执行日志</summary>
+                <pre id="devRawLogs" class="blackbox-code">[]</pre>
+              </details>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- 第三层渐进式披露：侧滑深度抽屉（编辑岗位说明书 / 查看该步详细日志与 SQLite 历史） -->
+  <div class="drawer-backdrop hidden" id="detailDrawerBackdrop" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <aside class="slide-drawer neo-card" id="detailDrawer">
+      <div class="modal-head">
+        <div>
+          <span class="neo-badge badge-violet" id="drawerBadge">深度配置</span>
+          <h3 id="drawerTitle" style="margin-top:6px">岗位说明书与详细日志</h3>
+          <p class="modal-sub" id="drawerSubtitle">按需披露，不占用主界面网格空间</p>
+        </div>
+        <button type="button" class="btn-icon-close" id="closeDrawerBtn" aria-label="关闭抽屉">×</button>
+      </div>
+
+      <div class="tabs-bar" role="tablist">
+        <button type="button" class="tab-btn active" data-drawer-tab="prompt">编辑岗位说明书</button>
+        <button type="button" class="tab-btn" data-drawer-tab="logs">详细日志与 SQLite 历史</button>
+      </div>
+
+      <div class="drawer-pane active" id="drawerPanePrompt">
+        <div class="form-row" style="margin-bottom:8px">
+          <label class="field-caption">当前技能文件路径</label>
+          <code id="drawerSkillPath" class="qr-url">skills_builtin/01_requirement_analyst.md</code>
+        </div>
+        <textarea id="drawerPromptEditor" class="neu-input drawer-textarea" rows="16" placeholder="定义这个岗位的职责和输出要求"></textarea>
+        <div class="form-footer" style="margin-top:12px">
+          <span class="hint-text">修改后直接写入本地 Markdown 说明书，下次执行即生效</span>
+          <button type="button" class="btn-neo btn-neo-primary btn-sm" id="saveDrawerPromptBtn">保存岗位说明书</button>
+        </div>
+      </div>
+
+      <div class="drawer-pane" id="drawerPaneLogs">
+        <div class="pane-label">当前任务步骤执行记录</div>
+        <pre id="drawerStepLogs" class="blackbox-code" style="max-height:220px">[]</pre>
+        <div class="pane-label" style="margin-top:12px">SQLite 最近历史任务列表</div>
+        <pre id="drawerHistoryList" class="blackbox-code" style="max-height:240px">[]</pre>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 弹窗 0：系统设置（启动视图持久化切换） -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card neo-card modal-compact" style="max-width:520px">
+      <div class="modal-head">
+        <div>
+          <h3 id="settingsModalTitle">设置</h3>
+          <p class="modal-sub">配置会立即保存到本机数据库，刷新或重启后自动保持。</p>
+        </div>
+        <button type="button" class="btn-icon-close" id="closeSettingsBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-label">启动视图</div>
+        <div class="view-mode-radios" role="radiogroup" aria-label="启动视图">
+          <label class="mode-radio-card" id="radioCardPipeline">
+            <input type="radio" name="view_mode" value="pipeline" checked />
+            <div>
+              <div class="mode-radio-title">任务进度</div>
+              <div class="mode-radio-desc">开始任务、审批、查看成果与历史</div>
+            </div>
+          </label>
+          <label class="mode-radio-card" id="radioCardDeveloper">
+            <input type="radio" name="view_mode" value="developer" />
+            <div>
+              <div class="mode-radio-title">工作流与诊断</div>
+              <div class="mode-radio-desc">编辑岗位和并行分工、管理执行器与查看诊断</div>
+            </div>
+          </label>
+        </div>
+        <p class="hint-text" style="margin-top:8px">提示：任意界面下均可随时按 <strong>Ctrl + Shift + D</strong> 切换任务和工作流视图。</p>
+
+        <div class="settings-divider"></div>
+        <div class="settings-label">视觉风格</div>
+        <div class="view-mode-radios" role="radiogroup" aria-label="视觉风格">
+          <label class="mode-radio-card active" id="radioCardThemeComic">
+            <input type="radio" name="ui_theme" value="comic" checked />
+            <div>
+              <div class="mode-radio-title">品牌蓝（默认）</div>
+              <div class="mode-radio-desc">粗黑描边 · 高饱和积木撞色 · 偏移硬投影</div>
+            </div>
+          </label>
+          <label class="mode-radio-card" id="radioCardThemeMinimal">
+            <input type="radio" name="ui_theme" value="minimal" />
+            <div>
+              <div class="mode-radio-title">极简工业风</div>
+              <div class="mode-radio-desc">温润纸感底色 · 1px 发丝边框 · 克制炭黑与工业蓝</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="settings-divider"></div>
+        <div class="settings-label">版本信息与手动检查更新</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <span class="hint-text" id="updateCheckHint" style="margin:0">正在读取当前版本信息...</span>
+          <button type="button" class="btn-neo btn-neo-sky btn-xs" id="checkUpdateBtn">检查新版本</button>
+        </div>
+
+        <div class="settings-divider"></div>
+        <div class="settings-label">后台运行与退出</div>
+        <p class="hint-text">
+          点击 × 后，mobirail 在后台运行。单击托盘图标可打开窗口，右键可退出。
+        </p>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn-neo btn-neo-danger btn-xs" id="quitAppBtn">退出 mobirail</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 1：全模型一键发现与批量接入中心 -->
+  <div class="modal-backdrop hidden" id="addToolModal" role="dialog" aria-modal="true" aria-labelledby="addToolModalTitle">
+    <div class="modal-card neo-card modal-xl">
+      <div class="modal-head">
+        <div>
+          <h3 id="addToolModalTitle">接入执行器</h3>
+          <p class="modal-sub">默认一键扫描本机在线模型、磁盘 GGUF 候选与免密钥 CLI（不下载权重、不启动引擎）；也可切换云端拉取。</p>
+        </div>
+        <button type="button" class="btn-icon-close" id="closeAddToolBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="tabs-bar" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="local" role="tab" aria-selected="true">
+          本机发现
+        </button>
+        <button type="button" class="tab-btn" data-tab="cloud" role="tab" aria-selected="false">
+          接入 API
+        </button>
+        <button type="button" class="tab-btn" data-tab="web" role="tab" aria-selected="false">网页端接入
+        </button>
+      </div>
+
+      <!-- 标签页 1：云端模型（独立操作） -->
+      <div class="tab-pane" id="pane-web">
+        <p class="guide-banner">选一个网站接入账号。登录后关掉独立窗口，再点「实测问答」。通过后可分配给工作流。</p>
+        <div id="webEntries"></div>
+      </div>
+      <div class="tab-pane" id="pane-cloud">
+        <div class="category-bar" id="presetCategoryBar" role="group" aria-label="厂商分类"></div>
+        <div class="vendor-wall" id="vendorCardGrid"></div>
+
+        <div class="guide-banner" id="vendorGuideBanner">
+          点击上方任意品牌卡片，系统会自动填入官方接口地址与常用模型。
+        </div>
+
+        <form id="officialForm" class="form-stack">
+          <div class="form-row">
+            <label for="offApiKey" class="label-with-tag">
+              <span>API 密钥（API Key）</span>
+              <span class="field-tag tag-req" id="apiKeyReqTag">必填</span>
+              <span class="field-explain">密钥加密保存在本机</span>
+            </label>
+            <div class="input-group">
+              <input id="offApiKey" class="neu-input" type="password" autocomplete="off" placeholder="粘贴该平台的 API Key，然后点右侧「自动获取模型列表」" />
+              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="toggleApiKeyBtn">显示</button>
+              <button type="button" class="btn-neo btn-neo-sky btn-sm" id="fetchModelsBtn">自动获取模型列表</button>
+            </div>
+          </div>
+
+          <div id="fetchedModelsPanel" class="fetched-panel hidden">
+            <div class="fetched-head">
+              <div class="fetched-title-group">
+                <strong>账号可用模型清单</strong>
+                <span class="hint-text" id="selectedModelsCount">已选 0 个</span>
+              </div>
+              <div class="head-actions">
+                <input id="modelSearchInput" class="neu-input neu-input-sm" type="text" placeholder="搜索模型，如 gemini / deepseek / gpt..." style="width:230px" />
+                <button type="button" class="btn-neo btn-neo-soft btn-xs" id="selectAllModelsBtn">全选当前</button>
+                <button type="button" class="btn-neo btn-neo-soft btn-xs" id="clearModelsBtn">清空</button>
+              </div>
+            </div>
+            <div id="fetchedModelsList" class="model-check-grid"></div>
+            <div class="fetched-footer">
+              <span class="hint-text">将分别接入已选模型，并逐个测试连接。</span>
+              <button type="button" class="btn-neo btn-neo-primary btn-sm" id="batchImportBtn">一键批量接入</button>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label for="offBaseUrl" class="label-with-tag">
+                <span>接口地址（Base URL）</span>
+                <span class="field-tag tag-auto">选品牌自动填入</span>
+              </label>
+              <input id="offBaseUrl" class="neu-input" type="url" required placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div class="form-row">
+              <label for="offModel" class="label-with-tag">
+                <span>单个模型代号</span>
+                <span class="field-tag tag-auto">已填默认模型</span>
+              </label>
+              <input id="offModel" class="neu-input" type="text" required placeholder="例如：deepseek-chat / gemini-2.5-pro" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label for="offName" class="label-with-tag">
+                <span>显示名称（自定义昵称）</span>
+                <span class="field-tag tag-opt">可随意修改</span>
+              </label>
+              <input id="offName" class="neu-input" type="text" required placeholder="例如：DeepSeek 写作主力" />
+            </div>
+            <div class="form-row">
+              <label for="offTimeout" class="label-with-tag">
+                <span>单步超时（秒）</span>
+                <span class="field-tag tag-opt">默认 60</span>
+              </label>
+              <input id="offTimeout" class="neu-input" type="number" min="5" max="600" value="60" />
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label class="label-with-tag">
+              <span>能力标签</span>
+              <span class="field-tag tag-auto">已按平台勾选</span>
+            </label>
+            <div class="cap-checks" id="offCaps"></div>
+          </div>
+
+          <div class="form-footer">
+            <span class="hint-text">如已用上方「一键批量接入」，无需再点右侧单模型保存</span>
+            <button type="submit" class="btn-neo btn-neo-primary btn-sm" id="offSubmitBtn">保存当前单个模型</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 标签页 2：本机一键发现（默认激活） -->
+      <div class="tab-pane active" id="pane-local">
+        <div class="discover-toolbar">
+          <div class="discover-toolbar-copy">
+            <strong class="discover-toolbar-title">一键扫描本机模型与执行器</strong>
+            <p class="hint-text" style="margin:2px 0 0">默认探测 Ollama (11434)、LM Studio (1234)、标准模型仓库与本机 CLI，仅只读枚举，不下载模型或启动引擎。</p>
+          </div>
+          <div class="discover-toolbar-actions">
+            <button type="button" class="btn-neo btn-neo-primary btn-sm" id="rescanLocalBtn">重新扫描</button>
+          </div>
+        </div>
+
+        <!-- 四组独立计数摘要（执行器不计入模型数） -->
+        <div class="discover-summary-grid" id="discoverSummaryGrid" aria-label="本机发现分类统计">
+          <div class="discover-stat-card stat-online">
+            <span class="discover-stat-label">引擎在线模型</span>
+            <strong class="discover-stat-value" id="sumLocalModelCount">0</strong>
+          </div>
+          <div class="discover-stat-card stat-disk">
+            <span class="discover-stat-label">磁盘模型候选</span>
+            <strong class="discover-stat-value" id="sumDownloadedCount">0</strong>
+          </div>
+          <div class="discover-stat-card stat-cli">
+            <span class="discover-stat-label">命令行执行器</span>
+            <strong class="discover-stat-value" id="sumCliCount">0</strong>
+          </div>
+          <div class="discover-stat-card stat-dedicated">
+            <span class="discover-stat-label">专用执行器</span>
+            <strong class="discover-stat-value" id="sumDedicatedCount">0</strong>
+          </div>
+        </div>
+
+        <!-- 自选补充模型目录（GGUF，最多 8 项，本次请求生效） -->
+        <div class="discover-dirs-box">
+          <div class="discover-dirs-head">
+            <span class="discover-dirs-title">补充扫描目录（本地 GGUF 模型文件，最多 8 项，避开磁盘根目录与共享路径）</span>
+            <span class="discover-dirs-quota" id="customModelDirCount">0 / 8</span>
+          </div>
+          <div class="discover-dirs-input-row">
+            <input
+              type="text"
+              id="customModelDirInput"
+              class="neu-input neu-input-sm"
+              placeholder="输入本机完整目录路径，例如 D:\Models，或点击右侧选择文件夹"
+            />
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" id="pickModelDirBtn">选择文件夹</button>
+            <button type="button" class="btn-neo btn-neo-sky btn-xs" id="addModelDirBtn">添加并重扫</button>
+          </div>
+          <div id="customModelDirsList" class="discover-dir-chips"></div>
+        </div>
+
+        <!-- 内联错误 / 校验提示栏（400 目录校验错误 / 401/403 令牌提示） -->
+        <div id="discoverErrorBanner" class="discover-error-banner hidden" role="alert"></div>
+
+        <!-- 扫描来源状态面板（sources） -->
+        <details class="discover-sources-panel" id="discoverSourcesPanel">
+          <summary class="discover-sources-summary">
+            <span>扫描来源与引擎状态明细</span>
+            <span class="discover-sources-meta" id="discoverSourcesMeta">等待扫描...</span>
+          </summary>
+          <div id="discoverSourcesList" class="discover-sources-list"></div>
+        </details>
+
+        <!-- 全空引导态 -->
+        <div id="discoverAllEmptyBox" class="discover-all-empty hidden">
+          <div class="discover-all-empty-title">暂未在本机发现可用的模型或执行器</div>
+          <p class="hint-text" style="margin:4px 0 10px">
+            你可以先启动 Ollama / LM Studio，或在上方添加本地 GGUF 模型所在目录后重新扫描；也可切换到「云端模型」使用 API Key 接入。
+          </p>
+          <div class="discover-all-empty-actions">
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" id="emptyPickDirBtn">添加模型目录</button>
+            <button type="button" class="btn-neo btn-neo-primary btn-xs" id="emptyRescanBtn">重新扫描</button>
+          </div>
+        </div>
+
+        <div class="discover-sections">
+          <!-- 分组 1：引擎在线模型 -->
+          <div class="discover-group">
+            <div class="discover-group-head">
+              <div>
+                <span class="group-title">引擎在线模型（Ollama / LM Studio）</span>
+                <span class="group-subhint">仅代表引擎接口可发现，实际推理以执行结果为准</span>
+              </div>
+              <span class="group-count" id="countLocalModel">0 项</span>
+            </div>
+            <div id="discoverModelList" class="discover-list">
+              <div class="scan-empty">正在探测本机 Ollama (11434) 与 LM Studio (1234) 在线模型...</div>
+            </div>
+          </div>
+
+          <!-- 分组 2：磁盘模型候选 -->
+          <div class="discover-group">
+            <div class="discover-group-head">
+              <div>
+                <span class="group-title">磁盘模型候选（已下载，尚未在引擎中加载）</span>
+                <span class="group-subhint">磁盘候选尚无可调用端点；GGUF 文件名与引擎标识不同时可能同时出现</span>
+              </div>
+              <span class="group-count" id="countDownloaded">0 项</span>
+            </div>
+            <div id="discoverDownloadedList" class="discover-list">
+              <div class="scan-empty">正在扫描本机标准仓库与自定义目录中的模型文件...</div>
+            </div>
+          </div>
+
+          <!-- 分组 3：命令行执行器（不计入模型数） -->
+          <div class="discover-group">
+            <div class="discover-group-head">
+              <div>
+                <span class="group-title">命令行执行器（免密钥官方 CLI）</span>
+                <span class="group-subhint">独立执行器通道，不计入模型数</span>
+              </div>
+              <span class="group-count" id="countCli">0 项</span>
+            </div>
+            <div id="discoverCliList" class="discover-list">
+              <div class="scan-empty">正在检测本机已安装的官方 CLI...</div>
+            </div>
+          </div>
+
+          <!-- 分组 4：专用执行器（不计入模型数） -->
+          <div class="discover-group">
+            <div class="discover-group-head">
+              <div>
+                <span class="group-title">专用执行器（本地助手与桥接服务）</span>
+                <span class="group-subhint">独立执行器通道，不计入模型数</span>
+              </div>
+              <span class="group-count" id="countDedicated">0 项</span>
+            </div>
+            <div id="discoverDedicatedList" class="discover-list">
+              <div class="scan-empty">正在扫描本机专用助手与本地桥接服务...</div>
+            </div>
+          </div>
+        </div>
+
+        <details class="manual-fallback-box">
+          <summary>手动填写自定义本地程序、脚本或本机 127.0.0.1 端口（兜底入口）</summary>
+          <div class="manual-fallback-grid">
+            <form id="cliForm" class="manual-subform">
+              <div class="subform-title">手动接入本地程序 / 脚本</div>
+              <div class="form-row">
+                <label for="cliTransport">接入方式</label>
+                <select id="cliTransport" class="neu-input neu-input-sm" aria-describedby="acpHelp">
+                  <option value="cli">命令行（CLI，原有方式）</option>
+                  <option value="codex_server">Codex 原生服务（只读）</option><option value="acp">智能体客户端协议（ACP v1）</option>
+                </select>
+                <small id="acpHelp" hidden>只使用已信任的 ACP 程序。Antigravity 填 agy，启动参数留空即可。每步独立会话，额外权限请求将拒绝。连接测试只做握手。</small>
+              </div>
+              <div class="form-row">
+                <label for="cliPath" class="label-with-tag"><span>程序路径或短命令</span><span class="field-tag tag-req">必填</span></label>
+                <div class="input-group">
+                  <input id="cliPath" class="neu-input neu-input-sm" type="text" required placeholder="填 agy / gemini / .exe / .py / .cmd 路径" />
+                  <button type="button" class="btn-neo btn-neo-soft btn-xs" id="pickFileBtn">浏览文件</button>
+                </div>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="cliName" class="label-with-tag"><span>显示名称</span><span class="field-tag tag-req">必填</span></label>
+                  <input id="cliName" class="neu-input neu-input-sm" type="text" required placeholder="例如：本地处理脚本" />
+                </div>
+                <div class="form-row">
+                  <label for="cliTimeout" class="label-with-tag"><span>超时（秒）</span><span class="field-tag tag-opt">默认 120</span></label>
+                  <input id="cliTimeout" class="neu-input neu-input-sm" type="number" min="5" max="600" value="120" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="cliArgs" class="label-with-tag"><span>启动参数</span><span class="field-tag tag-opt">可选，可用 {prompt}</span></label>
+                <input id="cliArgs" class="neu-input neu-input-sm" type="text" placeholder="例如：-p {prompt}" />
+              </div>
+              <div class="form-row">
+                <label class="label-with-tag"><span>能力标签</span></label>
+                <div class="cap-checks" id="cliCaps"></div>
+              </div>
+              <div class="form-footer">
+                <span class="hint-text">兼容 .cmd / .bat / .py 与中文路径</span>
+                <button type="submit" class="btn-neo btn-neo-dark btn-xs" id="cliSubmitBtn">添加本地程序</button>
+              </div>
+            </form>
+
+            <form id="localForm" class="manual-subform">
+              <div class="subform-title">手动接入本机 HTTP 端口</div>
+              <div class="form-row">
+                <label for="locBaseUrl" class="label-with-tag"><span>本机地址（仅限 127.0.0.1）</span><span class="field-tag tag-req">必填</span></label>
+                <input id="locBaseUrl" class="neu-input neu-input-sm" type="url" required placeholder="http://127.0.0.1:8787" />
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="locName" class="label-with-tag"><span>显示名称</span><span class="field-tag tag-req">必填</span></label>
+                  <input id="locName" class="neu-input neu-input-sm" type="text" required placeholder="例如：本机桥接服务" />
+                </div>
+                <div class="form-row">
+                  <label for="locTimeout" class="label-with-tag"><span>超时（秒）</span><span class="field-tag tag-opt">默认 60</span></label>
+                  <input id="locTimeout" class="neu-input neu-input-sm" type="number" min="5" max="600" value="60" />
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="label-with-tag"><span>能力标签</span></label>
+                <div class="cap-checks" id="locCaps"></div>
+              </div>
+              <div class="form-footer">
+                <span class="hint-text">严格限制仅访问本机回环端口</span>
+                <button type="submit" class="btn-neo btn-neo-dark btn-xs" id="locSubmitBtn">添加本机端口</button>
+              </div>
+            </form>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：手机扫码遥控 -->
+  <div class="modal-backdrop hidden" id="mobileRemoteModal" role="dialog" aria-modal="true" aria-labelledby="mobileModalTitle">
+    <div class="modal-card neo-card modal-wide">
+      <div class="modal-head settings-modal-head">
+        <div class="settings-head-left">
+          <button type="button" class="settings-back-btn" id="settingsBackBtn">← 返回</button>
+          <span id="mobileModalTitle" class="settings-head-title">设置</span>
+          <span id="settingsSaveState" class="settings-save-state" aria-live="polite"></span>
+        </div>
+        <div class="settings-head-right">
+          <input type="search" id="settingsSearchInput" class="neu-input neu-input-sm" placeholder="搜索设置…" aria-label="搜索设置">
+          <button type="button" class="btn-icon-close" id="closeMobileModalBtn" aria-label="关闭">×</button>
+        </div>
+      </div>
+
+      <div class="settings-layout">
+        <aside class="settings-sidebar" aria-label="设置分类">
+          <nav id="settingsNav">
+            <button type="button" data-sc="general" class="active">常规</button>
+            <button type="button" data-sc="projects">项目分组</button>
+            <button type="button" data-sc="mobile">手机连接</button>
+            <button type="button" data-sc="advanced">高级</button>
+          </nav>
+          <nav id="settingTabs" class="legacy-setting-tabs"><button data-tab="phoneHub">设备管理</button><button data-tab="mobilePairingSection">通知与指令</button><button data-tab="displayPanel">显示设置</button><button data-tab="directProbePanel">直连诊断</button></nav>
+        </aside>
+        <div class="settings-main" id="settingsMain">
+          <section id="settingsExtraPanels" class="settings-extra-panels"></section>
+          <section id="displayPanel" hidden></section>
+      <div id="ntfyFeedbackBanner" class="feedback-banner hidden"></div>
+      <details id="phoneHub" class="mobile-section" name="mobile-section" open>
+        <summary>安卓应用配对</summary>
+        <p>点击「生成配对码」，用手机上的 mobirail 扫码。核对两端编号后再授权。</p>
+        <button class="btn-neo btn-neo-primary btn-xs" id="phoneIssue">生成配对码</button>
+        <button class="btn-neo btn-neo-soft btn-xs" id="phoneOff">关闭并全部解绑</button>
+        <p id="phoneState" aria-live="polite"></p>
+        <img id="phoneQR" hidden alt="安卓配对二维码" style="width:285px;max-width:100%;image-rendering:pixelated">
+        <h3>已配对设备</h3><div id="phoneGrant"></div><div id="phoneDevices"></div>
+        <p id="phoneHelp" hidden>改为可控制后，仍可删除任务记录和修改分工。</p><div class="abilities"><h3>权限说明</h3>
+        <p><b>只读</b>查看任务、执行记录、成果及工作流</p>
+        <p><b>可控制</b>可操作任务、删除两端已结束的任务记录、修改分工</p>
+        <p><b>管理员</b>还可管理执行器、接口密钥和系统设置</p></div>
+      </details>
+      <details id="directProbePanel" class="mobile-section" name="mobile-section">
+        <summary>直连诊断（可选）</summary>
+        <p>默认在本机验证。使用手机时，先配置监听地址和证书。</p>
+        <details class="mobile-options">
+        <summary>监听地址与证书</summary>
+        <p>手机访问地址须与证书匹配。使用移动数据时，该地址须能从公网访问。</p>
+        <label>监听地址 <input id="probeBind" value="127.0.0.1"></label>
+        <label>端口 <input id="probePort" type="number" min="1" max="65535" value="18443"></label>
+        <label>证书链文件路径 <input id="probeCert" placeholder="完整 PEM 路径"></label>
+        <label>私钥文件路径 <input id="probeKey" placeholder="完整 PEM 路径"></label>
+        </details>
+        <button type="button" class="btn-neo btn-neo-primary btn-xs" id="probeStart">启动验证</button>
+        <button type="button" class="btn-neo btn-neo-soft btn-xs" id="probeStop" disabled>停止验证</button>
+        <p id="probeStatus" role="status"></p>
+      </details>
+
+      <details class="mobile-section" name="mobile-section" id="mobilePairingSection">
+      <summary>ntfy 通知与指令（可选）</summary>
+      <div class="qr-tabs" role="tablist">
+        <button type="button" class="qr-tab active" data-qr-mode="https" role="tab" aria-selected="true">通用扫码（推荐）</button>
+        <button type="button" class="qr-tab" data-qr-mode="deeplink" role="tab" aria-selected="false">客户端直达扫码</button>
+        <button type="button" class="qr-tab" data-qr-mode="cmd" role="tab" aria-selected="false">手机发指令（远程发起任务）</button>
+      </div>
+
+      <div class="qr-pane" id="qrPaneHttps">
+        <div class="qr-box">
+          <img id="qrImgHttps" class="qr-image" alt="通用扫码二维码" />
+        </div>
+        <div class="qr-info">
+          <div class="qr-badge">接收进度和审批通知</div>
+          <p class="qr-audience">适合：所有手机（iPhone / 安卓通用）及未安装 App 的用户</p>
+          <p class="qr-tip">请使用手机自带相机扫码（微信扫一扫会拦截链接）</p>
+          <code class="qr-url" id="httpsUrlPreview"></code>
+        </div>
+      </div>
+
+      <div class="qr-pane hidden" id="qrPaneDeeplink">
+        <div class="qr-box">
+          <img id="qrImgDeeplink" class="qr-image" alt="客户端直达二维码" />
+        </div>
+        <div class="qr-info">
+          <div class="qr-badge">客户端快捷订阅</div>
+          <p class="qr-audience">适合：已安装 ntfy 客户端、希望跳过浏览器一步唤醒软件的用户</p>
+          <p class="qr-tip">扫码后将直接打开 ntfy 客户端订阅当前频道</p>
+          <code class="qr-url" id="deepLinkPreview"></code>
+          <a id="openNtfyAppLink" href="#" class="btn-neo btn-neo-soft btn-xs" style="align-self:flex-start;text-decoration:none">直接唤起 App</a>
+        </div>
+      </div>
+
+      <div class="qr-pane hidden" id="qrPaneCmd">
+        <div class="qr-box">
+          <img id="qrImgCmd" class="qr-image" alt="手机发指令二维码" />
+        </div>
+        <div class="qr-info">
+          <div class="qr-badge">手机远程发任务 / 审批（需带安全 PIN）</div>
+          <p class="qr-audience">往此频道发文字即可远程触发任务或批准任务</p>
+          <p class="qr-tip">发起任务示例：<code>你的PIN 帮我整理周报 | 限500字</code> · 验收示例：<code>你的PIN 汇报现有成果</code> · 跳过：<code>你的PIN 跳过</code></p>
+          <code class="qr-url" id="cmdUrlPreview"></code>
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" id="copyCmdTopicBtn" style="align-self:flex-start">复制发令频道号</button>
+        </div>
+      </div>
+
+      </details>
+      <details class="mobile-section" name="mobile-section">
+      <summary>遥控设置与指令（ntfy）</summary>
+      <details class="mobile-options"><summary>个人 PIN</summary>
+      <div id="ntfyPinSecurityBanner" class="pin-security-banner is-locked">
+        未设置指令口令（PIN），ntfy 指令已停用。已配对设备权限不变。
+      </div>
+
+      <div class="pin-setting-bar">
+        <span class="pin-bar-label">指令口令（PIN）：</span>
+        <input id="ntfyPinInput" class="neu-input neu-input-sm" type="password" autocomplete="off" placeholder="请设定 4~32 位个人 PIN" style="max-width:190px" />
+        <button type="button" class="btn-neo btn-neo-soft btn-xs" id="togglePinBtn">显示</button>
+        <button type="button" class="btn-neo btn-neo-mint btn-xs" id="savePinBtn">保存 PIN</button>
+        <span class="hint-text">任意位置含此 PIN 才生效 · 连续错 5 次锁定 5 分钟</span>
+      </div>
+
+      </details>
+      <details class="mobile-options"><summary>频道与测试通知</summary>
+      <div class="ntfy-controls">
+        <div class="ntfy-meta-row">
+          <span>当前汇报频道：<strong id="ntfyMaskedTopic">加载中...</strong></span>
+          <span class="hint-text" id="ntfyListenerStatus">连接状态：准备中...</span>
+        </div>
+
+        <div class="ntfy-server-row">
+          <input id="ntfyServerInput" class="neu-input neu-input-sm" type="url" placeholder="https://ntfy.sh" />
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" id="saveNtfyServerBtn">保存配置</button>
+        </div>
+
+        <div class="ntfy-topics-grid">
+          <div class="form-row">
+            <label for="ntfyOutTopicInput">汇报频道名（电脑 → 手机）</label>
+            <input id="ntfyOutTopicInput" class="neu-input neu-input-sm" type="text" placeholder="自定义或保留随机频道名" />
+          </div>
+          <div class="form-row">
+            <label for="ntfyInTopicInput">发令频道名（手机 → 电脑）</label>
+            <input id="ntfyInTopicInput" class="neu-input neu-input-sm" type="text" placeholder="必须与汇报频道不同名" />
+          </div>
+        </div>
+
+        <div class="ntfy-action-row">
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" id="copyTopicBtn">复制汇报频道</button>
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" id="resetTopicBtn">更换新频道</button>
+          <button type="button" class="btn-neo btn-neo-primary btn-xs" id="sendNtfyTestBtn">发送测试通知</button>
+        </div>
+
+      </div>
+      </details>
+        <details class="mobile-options" id="remoteCmdCheatsheetWrap">
+          <summary>远程指令速查</summary>
+          <div id="remoteCmdCheatsheet" class="cheatsheet-grid"></div>
+        </details>
+      </details>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：删除确认 -->
+  <dialog class="modal-card neo-card modal-wide quota-dialog" id="quotaDialog" aria-labelledby="quotaTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="quotaTitle">额度来源</h2>
+        <p class="modal-sub">按接入配置显示来源，剩余额度以服务方为准。</p>
+      </div>
+      <form method="dialog"><button class="btn-neo btn-neo-soft btn-xs" autofocus>关闭</button></form>
+    </div>
+    <dl id="quotaList" class="quota-list"></dl>
+  </dialog>
+
+  <div class="modal-backdrop hidden" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-card neo-card modal-compact">
+      <h3 id="confirmTitle">删除这个执行器？</h3>
+      <p id="confirmMessage" class="modal-sub"></p>
+      <div class="modal-footer-right">
+        <button type="button" class="btn-neo btn-neo-soft btn-sm" id="confirmCancelBtn">取消</button>
+        <button type="button" class="btn-neo btn-neo-danger btn-sm" id="confirmOkBtn">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="/static/copy_mapping.js"></script>
+  <script src="/static/flip_animator.js"></script>
+  <script src="/static/desk_timeline.js?v=20261227f"></script>
+  <script src="/static/desk.js?v=20261227f"></script>
+  <script src="/static/app.js"></script>
+<dialog id="fileRules">
+  <form id="fileRuleForm" class="neu-form-stack">
+    <strong>本地附件读取</strong>
+    <label>按路径读取 <select id="fileAccess" class="neu-input"><option value="auto">按程序自动识别</option><option value="yes">支持</option><option value="no">不支持</option></select></label>
+    <label>单文件上限（MiB，0 表示不限）<input id="fileMax" class="neu-input" type="number" min="0" step="any" required></label>
+    <label>支持的扩展名（留空不筛选）<input class="neu-input" id="fileFormats" placeholder="pdf, txt, docx"></label>
+    <div class="head-actions"><button class="btn-neo btn-neo-primary">保存</button> <button class="btn-neo" type="button" id="closeFileRules">取消</button></div>
+  </form>
+</dialog>
+</body>
+</html>
+
