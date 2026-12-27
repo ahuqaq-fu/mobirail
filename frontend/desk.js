@@ -935,17 +935,18 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       ? `<div class="tl-feed-meta"><span class="tl-feed-icon status-running">◉</span><strong>mobirail</strong><span>· 正在调度执行成员…</span></div>`
       : "";
 
-    // 若已有成果，在对话流底部呈现精致「成果卡片」（点击右侧预览，附「在电脑上打开」）
+    // 若已有成果，在对话流底部呈现精致「成果卡片」（右侧查看 / 导出 Word / 存到桌面 / 打开）
     const delivText=String(t.deliverable||"").trim();
     const artifactCardHtml=delivText?`<div class="tl-artifact-card" data-tl-act="open-artifact" role="button" tabindex="0" title="点击在右侧栏预览完整成果">
       <div class="tl-art-icon">📄</div>
       <div class="tl-art-info">
-        <strong>${esc((meta(t.task_id).alias||t.original_prompt||"任务成果").slice(0,48))}.md</strong>
+        <strong>${esc((meta(t.task_id).alias||t.original_prompt||"任务成果").slice(0,48))}</strong>
         <small>${esc(delivText.replace(/[#*`>\n]+/g," ").trim().slice(0,72))}</small>
       </div>
       <div class="tl-art-btns">
-        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="open-artifact">右侧查看</button>
-        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="open-pc">在电脑打开</button>
+        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="export-word">导出 Word</button>
+        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="save-desktop">存到桌面</button>
+        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="open-pc">打开</button>
       </div>
     </div>`:"";
 
@@ -957,10 +958,22 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     if(!tid)return;
     try{
       const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/open-deliverable`,{method:"POST"});
-      showToast(`已在电脑上打开 ${res.name||"成果文档"}`,"success",2400);
-    }catch(err){
-      showToast(err.message||"打开失败","error");
-    }
+      showToast(`已打开 ${res.name||"成果文档"}`,"success",2400);
+    }catch(err){showToast(err.message||"打开失败","error");}
+  }
+  async function exportWordOnPc(tid){
+    if(!tid)return;
+    try{
+      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/export-word?to_desktop=true&open_after=true`,{method:"POST"});
+      showToast(`已生成 Word 并保存到桌面：${res.name}`,"success",3200);
+    }catch(err){showToast(err.message||"导出 Word 失败","error");}
+  }
+  async function saveDeliverableDesktop(tid){
+    if(!tid)return;
+    try{
+      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/save-desktop?fmt=md`,{method:"POST"});
+      showToast(`已保存到桌面：${res.name}`,"success",2800);
+    }catch(err){showToast(err.message||"保存失败","error");}
   }
 
   $("deskThreadTimeline")?.addEventListener("click",(e)=>{
@@ -975,8 +988,11 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       body.classList.add("inspectOpen");
       document.querySelector('#inspector [data-pane="outputs"]')?.click();
     }else if(act==="open-pc"){
-      e.stopPropagation();
-      openDeliverableOnPc(current);
+      e.stopPropagation();openDeliverableOnPc(current);
+    }else if(act==="export-word"){
+      e.stopPropagation();exportWordOnPc(current);
+    }else if(act==="save-desktop"){
+      e.stopPropagation();saveDeliverableDesktop(current);
     }
   });
 
@@ -1238,12 +1254,14 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
         const mainArt=document.createElement("article");mainArt.className="output-step-card output-final-card";
         const head=document.createElement("div");head.className="output-step-head";
         const h=document.createElement("h3");h.textContent="最终成果";
-        const btns=document.createElement("div");btns.style.display="flex";btns.style.gap="6px";
-        const openBtn=document.createElement("button");openBtn.type="button";openBtn.className="btn-neo btn-neo-soft btn-xs";openBtn.textContent="在电脑打开";
-        openBtn.onclick=()=>openDeliverableOnPc(id);
+        const btns=document.createElement("div");btns.style.display="flex";btns.style.gap="6px";btns.style.flexWrap="wrap";
+        const wordBtn=document.createElement("button");wordBtn.type="button";wordBtn.className="btn-neo btn-neo-soft btn-xs";wordBtn.textContent="导出 Word";
+        wordBtn.onclick=()=>exportWordOnPc(id);
+        const deskBtn=document.createElement("button");deskBtn.type="button";deskBtn.className="btn-neo btn-neo-soft btn-xs";deskBtn.textContent="存到桌面";
+        deskBtn.onclick=()=>saveDeliverableDesktop(id);
         const cpBtn=document.createElement("button");cpBtn.type="button";cpBtn.className="btn-neo btn-neo-soft btn-xs";cpBtn.textContent="复制";
         cpBtn.onclick=async()=>{try{await navigator.clipboard.writeText(t.deliverable);showToast("已复制","success",1600);}catch{}};
-        btns.append(openBtn,cpBtn);head.append(h,btns);
+        btns.append(wordBtn,deskBtn,cpBtn);head.append(h,btns);
         const bodyDiv=document.createElement("div");bodyDiv.innerHTML=renderSimpleMarkdown(t.deliverable);
         enhanceCodeBlocks(bodyDiv);mainArt.append(head,bodyDiv);cards.push(mainArt);
       }
