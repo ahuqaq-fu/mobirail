@@ -325,9 +325,13 @@ def _launch_native_window(url: str, *, app_ref: Any = None) -> bool:
             loaded_event.set()
             tray.start()
             from webview.dom import DOMEventHandler
-            zone = window.dom.get_element("#taskComposer")
-            if zone:
-                zone.on("drop", DOMEventHandler(receive_drop, prevent_default=True))
+            doc = window.dom.document
+            if doc:
+                doc.on("drop", DOMEventHandler(receive_drop, prevent_default=True))
+            else:
+                zone = window.dom.get_element("#taskComposer")
+                if zone:
+                    zone.on("drop", DOMEventHandler(receive_drop, prevent_default=True))
             print(f"[INFO] 桌面窗口已成功加载页面：{url}")
 
         def _on_closing() -> bool:

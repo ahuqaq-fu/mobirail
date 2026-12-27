@@ -1268,6 +1268,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     refresh();
   }).observe(body,{attributes:true,attributeFilter:["data-page","data-detail"]});
 
+  // 全局阻止 WebView2 默认将拖入的本地文件当作网页打开
+  window.addEventListener("dragover",(e)=>{e.preventDefault();});
+  window.addEventListener("drop",(e)=>{e.preventDefault();});
+
   document.addEventListener("keydown",e=>{
     if(e.isComposing||e.keyCode===229)return;
     const hasModal=Boolean(document.querySelector("dialog[open],.modal-backdrop:not(.hidden):not(#mobileRemoteModal)"));
