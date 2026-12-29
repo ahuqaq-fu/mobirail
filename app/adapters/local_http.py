@@ -152,7 +152,11 @@ class LocalHttpAdapter(BaseAdapter):
                 error_message=translate_exception(exc),
                 retryable=True,
                 is_timeout=True,
+                not_submitted=isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)),
             )
+        except httpx.ConnectError:
+            return ExecuteResult(False, "", int((time.perf_counter()-started)*1000),
+                                 error_message="网络连接失败", not_submitted=True, failure_kind="temporary_network")
         except Exception as exc:
             latency_ms = max(1, int((time.perf_counter() - started) * 1000))
             return ExecuteResult(

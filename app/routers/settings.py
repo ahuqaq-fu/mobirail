@@ -38,7 +38,7 @@ _SENSITIVE_SETTING_KEYS: frozenset[str] = frozenset({"remote_pin"})
 
 
 def _public_settings(all_cfg: dict[str, str]) -> dict[str, str]:
-    return {k: v for k, v in all_cfg.items() if k not in _SENSITIVE_SETTING_KEYS}
+    return {k: v for k, v in all_cfg.items() if k not in _SENSITIVE_SETTING_KEYS and not k.startswith("runtime.auth.")}
 
 
 @router.get("", response_model=SettingsResponse)

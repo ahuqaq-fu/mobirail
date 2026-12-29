@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from app.timeline import invoke
+from app.branch_ledger import UncertainDelivery, can_resume, invoke
 from app.adapters import BaseAdapter, ExecuteResult, build_adapter
 from app.database import Database
 from app.dsh_coordinator import DshCoordinator
@@ -23,6 +23,9 @@ from app.envelope import (
     parse_and_repair_envelope,
 )
 from app.power_guard import PowerGuard
+from app.router_policy import RouterPolicy, infer_vendor
+from app.sandbox import WorkspaceSandboxManager
+from app.self_diagnosis import SelfDiagnosisController, apply_patch_to_inputs
 from app.remote_commands import (
     MAX_BRIEF_REPORT_CHARS,
     ParsedRemoteCommand,
@@ -79,9 +82,12 @@ class WorkflowOrchestrator:
         self.cooldown_sec = float(cooldown_sec)
         self.default_max_revisions = int(default_max_revisions)
         self.power_guard = power_guard or PowerGuard()
+        self.router_policy = RouterPolicy(self.db, cooldown_sec=self.cooldown_sec)
+        self.sandbox = WorkspaceSandboxManager(self.db)
+        self.diagnosis = SelfDiagnosisController(self.db)
         self.ntfy_service = ntfy_service
         self.dsh = dsh or DshCoordinator()
-        self._cooldown_until: dict[str, float] = {}
+        self._cooldown_until = self.router_policy._cooldown_until
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._running_tasks: dict[str, asyncio.Task[Any]] = {}
         self._approval_events: dict[str, asyncio.Event] = {}
@@ -193,23 +199,26 @@ class WorkflowOrchestrator:
             self.db.update_agent(agent["agent_id"], status="idle")
             recovered_agents += 1
 
-        for row in self.db.list_task_envelopes(limit=100):
+        for row in self.db.unfinished_tasks():
             task_status = str(row.get("envelope", {}).get("task_status") or "")
+            if task_status == "waiting_approval" and self._restore_gate(row):
+                continue
             if task_status in ("queued", "running", "waiting_approval"):
                 tid = row["task_id"]
                 new_env = {
                     **row["envelope"],
                     "task_status": "stopped",
-                    "summary": "软件已重启，上次未完成的任务已停止，可重新发起",
+                    "summary": "软件已重启，上次未完成的任务已停止，请先核对提交状态",
                 }
-                self.db.update_envelope_cas_once(
+                if not self.db.update_envelope_cas_once(
                     task_id=tid,
                     expected_version=row["version"],
                     envelope_data=new_env,
                     current_slot_id=row.get("current_slot_id"),
                     author_agent=row.get("author_agent"),
                     lock_state="stopped",
-                )
+                ):
+                    continue
                 self.db.add_execution_log(
                     task_id=tid,
                     slot_id=row.get("current_slot_id"),
@@ -227,29 +236,18 @@ class WorkflowOrchestrator:
                 pass
         return {"recovered_tasks": recovered_tasks, "recovered_agents": recovered_agents}
 
-    # -------- 冷却管理 --------
+    # -------- 冷却管理（委托 RouterPolicy） --------
     def mark_agent_cooldown(
         self,
         agent_id: str,
         *,
         cooldown_sec: float | None = None,
     ) -> None:
-        duration = self.cooldown_sec if cooldown_sec is None else float(cooldown_sec)
-        self._cooldown_until[agent_id] = time.monotonic() + max(0.0, duration)
-        self.db.update_agent(agent_id, status="cooldown")
+        self.router_policy.mark_agent_cooldown(agent_id, cooldown_sec=cooldown_sec)
 
     def recover_expired_cooldowns(self) -> list[str]:
         """自动将冷却期满的工具恢复为 idle 状态。"""
-        now = time.monotonic()
-        recovered: list[str] = []
-        for aid, until in list(self._cooldown_until.items()):
-            if now >= until:
-                del self._cooldown_until[aid]
-                agent = self.db.get_agent(aid)
-                if agent and agent["status"] == "cooldown":
-                    self.db.update_agent(aid, status="idle")
-                    recovered.append(aid)
-        return recovered
+        return self.router_policy.recover_expired_cooldowns()
 
     # -------- 乐观锁并发更新（CAS 防覆盖） --------
     async def update_envelope_cas(
@@ -287,6 +285,8 @@ class WorkflowOrchestrator:
             if updated_ok:
                 refreshed = self.db.get_task_envelope(task_id)
                 assert refreshed is not None
+                from app.timeline import event_bus
+                event_bus.publish(task_id, 0)
                 return refreshed, retries
 
             retries += 1
@@ -295,72 +295,26 @@ class WorkflowOrchestrator:
 
         raise CasConflictError(f"任务 {task_id} 乐观锁更新连续冲突 {max_retries} 次")
 
-    # -------- 岗位解耦与能力标签自动顶班（Fallback） --------
+    # -------- 岗位解耦与能力标签自动顶班（委托 RouterPolicy） --------
     def _agent_matches_capabilities(
         self,
         agent: dict[str, Any],
         required_caps: list[str],
     ) -> bool:
-        have = {str(c).lower() for c in (agent.get("capabilities") or [])}
-        need = {str(c).lower() for c in (required_caps or []) if str(c).strip()}
-        return need.issubset(have)
+        return self.router_policy.agent_matches_capabilities(agent, required_caps)
 
     def resolve_agent_for_slot(
         self,
         slot: dict[str, Any],
         *,
         exclude_agent_ids: set[str] | None = None,
+        prefer_avoid_vendors: set[str] | None = None,
     ) -> tuple[dict[str, Any] | None, bool, str]:
-        """
-        为岗位槽位解析最优执行体：
-        1. 优先选用 bound_agent_id（需处于 idle 且能力标签全覆盖）；
-        2. 否则自动在所有 idle 工具中按能力标签完全覆盖 + 健康度排序挑选备用执行器。
-        返回: (选中的 agent 或 None, 是否触发顶班, 切换原因说明)
-        """
-        self.recover_expired_cooldowns()
-        excluded = exclude_agent_ids or set()
-        req_caps = list(slot.get("required_capabilities") or ["text"])
-        files = slot.get("_files", [])
-        bound_id = slot.get("bound_agent_id")
-        fallback_reason = ""
-
-        if bound_id:
-            bound = self.db.get_agent(bound_id)
-            if (
-                bound
-                and bound["agent_id"] not in excluded
-                and files_api.accepts(bound, files)
-                and bound["status"] == "idle"
-                and self._agent_matches_capabilities(bound, req_caps)
-            ):
-                return bound, False, ""
-            if not bound:
-                fallback_reason = f"指定工具 {bound_id} 不存在"
-            elif not files_api.accepts(bound, files):
-                fallback_reason = f"「{bound['display_name']}」不支持附件路径、格式或大小，已跳过"
-            elif bound["agent_id"] in excluded:
-                fallback_reason = f"原定工具「{bound['display_name']}」本步未能完成"
-            elif bound["status"] != "idle":
-                fallback_reason = f"原定工具「{bound['display_name']}」处于 {bound['status']} 状态"
-            else:
-                fallback_reason = f"原定工具「{bound['display_name']}」不具备所需能力标签 {req_caps}"
-
-        candidates = [
-            a
-            for a in self.db.list_agents(status="idle")
-            if a["agent_id"] not in excluded and files_api.accepts(a, files) and self._agent_matches_capabilities(a, req_caps)
-        ]
-        if not candidates:
-            return None, bool(bound_id), fallback_reason or f"没有具备能力 {req_caps} 的可用工具"
-
-        # 按健康度排序：最近测通优先，其次按最近更新优先
-        candidates.sort(
-            key=lambda a: (1 if a.get("last_test_ok") else 0, str(a.get("updated_at") or "")),
-            reverse=True,
+        return self.router_policy.resolve_agent_for_slot(
+            slot,
+            exclude_agent_ids=exclude_agent_ids,
+            prefer_avoid_vendors=prefer_avoid_vendors,
         )
-        chosen = candidates[0]
-        is_fallback = bool(bound_id) or bool(excluded)
-        return chosen, is_fallback, fallback_reason
 
     # -------- 创建与后台派发任务 --------
     def create_task(
@@ -375,6 +329,7 @@ class WorkflowOrchestrator:
         slots_override: list[dict[str, Any]] | None = None,
         workspace_dir: str | None = None,
         permission_mode: str = "readonly",
+        continuation: tuple[str, int] | None = None,
     ) -> dict[str, Any]:
         resolved_ws: str | None = None
         perm = "workspace_write" if permission_mode == "workspace_write" else "readonly"
@@ -445,7 +400,7 @@ class WorkflowOrchestrator:
             for slot in slots:
                 if slot.get("enabled", True) and not any(self._agent_matches_capabilities(a, slot.get("required_capabilities") or ["text"]) for a in candidates):
                     raise ValueError(f"「{slot['role_name']}」没有支持全部附件格式、大小和岗位能力的本地执行器，请调整分工或执行器")
-        task_id = f"task_{secrets.token_hex(5)}"
+        task_id = continuation[0] if continuation else f"task_{secrets.token_hex(5)}"
         effective_extra = extra_input.strip()
         if resolved_ws:
             ws_note = (
@@ -470,14 +425,16 @@ class WorkflowOrchestrator:
             "latest_envelope": None,
             "step_results": [],
         }
-        record = self.db.create_task_envelope(
-            task_id=task_id,
-            flow_id=flow_id,
-            current_slot_id=slots[0]["slot_id"],
-            author_agent="system",
-            envelope_data=initial_envelope,
-            lock_state="queued",
-        )
+        if continuation:
+            running = self._running_tasks.get(task_id)
+            if running and not running.done():
+                raise ValueError("任务仍在收尾，请稍后发送")
+            record = self.db.append_turn(task_id, continuation[1], initial_envelope, slots[0]["slot_id"])
+        else:
+            record = self.db.create_task_envelope(
+                task_id=task_id, flow_id=flow_id, current_slot_id=slots[0]["slot_id"],
+                author_agent="system", envelope_data=initial_envelope, lock_state="queued",
+            )
         self.db.add_execution_log(
             task_id=task_id,
             slot_id=None,
@@ -489,8 +446,30 @@ class WorkflowOrchestrator:
         self.render_readonly_board()
         return record
 
+    async def resume_task(self, task_id: str, expected_version: int) -> dict[str, Any]:
+        row = self.db.get_task_envelope(task_id)
+        if not row:
+            raise KeyError(task_id)
+        env = row["envelope"]
+        if (row["version"] != expected_version or task_id in self._running_tasks
+                or env["task_status"] not in ("failed", "stopped")
+                or not can_resume(self.db, task_id, env.get("checkpoint"))):
+            raise ValueError("任务版本已改变、仍在执行，或有未确认的提交，无法恢复")
+        claimed = self.db.update_envelope_cas_once(
+            task_id=task_id, expected_version=expected_version,
+            envelope_data={**env, "task_status": "queued"},
+            current_slot_id=row["current_slot_id"], author_agent=row["author_agent"],
+            lock_state="queued")
+        if not claimed:
+            raise ValueError("任务已经更新，请重新查看")
+        self.launch_task_background(task_id)
+        return {"ok": True, "task_id": task_id, "status": "queued"}
+
     def launch_task_background(self, task_id: str) -> asyncio.Task[Any]:
         """在后台事件循环中异步启动任务调度，并保持强引用直至完成。"""
+        previous = self._running_tasks.get(task_id)
+        if previous and not previous.done():
+            return previous
         t = asyncio.create_task(self.run_task(task_id))
         self._bg_tasks.add(t)
         self._running_tasks[task_id] = t
@@ -502,6 +481,83 @@ class WorkflowOrchestrator:
 
         t.add_done_callback(_cleanup)
         return t
+
+    def _restore_gate(self, row: dict[str, Any]) -> bool:
+        """Only restore a committed step with its original workflow. Never auto-skip after restart."""
+        tid, env = row["task_id"], row["envelope"]
+        steps = env.get("step_results") or []
+        slots = [s for s in env.get("workflow_snapshot") or [] if s.get("enabled", True)]
+        if not steps or not slots:
+            return False
+        sid = steps[-1].get("slot_id")
+        idx = next((i for i, s in enumerate(slots) if s["slot_id"] == sid), None)
+        if idx is None or not (slots[idx].get("ask_popup") or slots[idx].get("require_approval")):
+            return False
+        # 写入审批状态时 current_slot_id 已指向后继岗位，终止时保留本岗位。
+        # 达到打回上限也会提前结束，不能仅凭模型 next_action 推算。
+        target = row["current_slot_id"]
+        finished = target == sid
+        if not finished and (idx + 1 >= len(slots) or target != slots[idx + 1]["slot_id"]):
+            return False
+        if not finished and steps[-1].get("next_action") == "finish":
+            return False
+        gate_id = self._gate_id(tid, sid, len(steps), env)
+        if self.db.get_gate_decision(gate_id):
+            # An interrupted decision must not trigger an automatic replay.
+            return False
+        with self._gate_lock:
+            self._pending_gates.setdefault(tid, dict(
+                gate_id=gate_id, task_id=tid, slot_id=sid, role_name=slots[idx]["role_name"],
+                deadline_ts=0, restored_step=idx, finished=finished, version=row["version"]))
+        return True
+
+    @staticmethod
+    def _gate_id(tid, sid, step, env):
+        turn = env.get("turn_no", 1)
+        key = f"{tid}:{sid}:{step}"
+        return key if turn == 1 else f"{key}:turn-{turn}"
+
+    def _approve_restored_gate(self, gate, decision, source, note):
+        tid = gate["task_id"]
+        row = self.db.get_task_envelope(tid)
+        stale = {"ok": False, "task_id": tid, "message": "审批状态已更新，请刷新"}
+        if not row or row["version"] != gate["version"] or row["envelope"]["task_status"] != "waiting_approval":
+            return stale
+        env = row["envelope"]
+        slots = [s for s in env["workflow_snapshot"] if s.get("enabled", True)]
+        steps = env["step_results"]
+        idx = gate["restored_step"]
+        feedback = ""
+        if decision == "redo":
+            feedback = note or "用户要求重做当前步骤，请提升交付质量"
+        elif decision == "rollback":
+            if idx == 0:
+                return {"ok": False, "message": "当前处于第 1 步，无法继续返回上一步"}
+            idx -= 1
+            feedback = note or "用户要求回滚至上一步重新调整"
+        elif decision in ("continue", "skip", "archive"):
+            idx = len(slots) if gate["finished"] else idx + 1
+        else:
+            return {"ok": False, "message": "不支持的审批操作"}
+        done = idx >= len(slots)
+        status = "completed" if done else "queued"
+        point = None if done else dict(step=idx, round=len(steps), feedback=feedback)
+        if not self.db.update_envelope_cas_once(
+                task_id=tid, expected_version=row["version"],
+                envelope_data={**env, "task_status": status, "checkpoint": point},
+                current_slot_id=gate["slot_id"] if done else slots[idx]["slot_id"],
+                author_agent=row["author_agent"], lock_state=status,
+                approval=(gate["gate_id"], decision, source)):
+            return stale
+        with self._gate_lock:
+            self._pending_gates.pop(tid, None)
+        if not done:
+            self.launch_task_background(tid)
+        self.db.add_execution_log(task_id=tid, slot_id=gate["slot_id"], agent_id=source,
+                                  status="approved" if not feedback else decision,
+                                  summary="已处理重启前的审批", duration_ms=0)
+        self.render_readonly_board()
+        return {"ok": True, "task_id": tid, "decision": decision, "message": "已处理审批"}
 
     async def approve_task(
         self,
@@ -523,6 +579,9 @@ class WorkflowOrchestrator:
         if not target_id:
             return {"ok": False, "message": "当前没有等待确认放行的任务"}
 
+        gate = self._pending_gates.get(target_id)
+        if gate and "restored_step" in gate:
+            return self._approve_restored_gate(gate, decision, source, note)
         if target_id in self._pending_gates:
             res = self._resolve_pending_gate(target_id, decision=decision, source=source, note=note)
             if not res.get("ok"):
@@ -623,7 +682,8 @@ class WorkflowOrchestrator:
             try:
                 api_key = self.security.get_secret(chosen["key_ref"]) if chosen.get("key_ref") else None
                 adapter = self.adapter_factory(chosen, api_key)
-                res = await asyncio.wait_for(adapter.execute(sys_prompt, smart_ctx), timeout=45.0)
+                from app.execution import Execution
+                res = await asyncio.wait_for(Execution(self.db, chosen).run(adapter, sys_prompt, smart_ctx), timeout=45.0)
                 if res.ok and res.output.strip():
                     return res.output.strip()[:MAX_BRIEF_REPORT_CHARS]
             except Exception:
@@ -954,7 +1014,7 @@ class WorkflowOrchestrator:
         if target_id:
             targets = [target_id]
         else:
-            targets = list(set(self._running_tasks.keys()) | set(self._approval_events.keys()))
+            targets = list(set(self._running_tasks) | set(self._approval_events) | set(self._pending_gates))
 
         stopped_ids: list[str] = []
         for tid in targets:
@@ -1070,78 +1130,381 @@ class WorkflowOrchestrator:
             + "\n自动成员能力（按顺序）：" + json.dumps(capabilities,ensure_ascii=False))
         if task_id in self._stop_requested:
             raise ValueError("任务已停止")
+        if not result.ok and result.failure_kind in ("awaiting_authorization", "quota_exhausted", "crashed", "network_timeout"):
+            raise ValueError(result.error_message)
         try:
-            parts = json.loads(result.output.strip().removeprefix("\x60\x60\x60json").removeprefix("\x60\x60\x60").removesuffix("\x60\x60\x60"))
-            if not result.ok or not isinstance(parts,list) or len(parts)!=len(free)+1:
+            raw_parts = json.loads(result.output.strip().removeprefix("\x60\x60\x60json").removeprefix("\x60\x60\x60").removesuffix("\x60\x60\x60"))
+            if not result.ok or not isinstance(raw_parts, list) or len(raw_parts) != len(free) + 1:
                 raise ValueError
-            if any(not isinstance(p,str) or not 0<len(p.strip())<=500 for p in parts):
+            parts: list[str] = []
+            allowed_list: list[list[str]] = []
+            for item in raw_parts:
+                if isinstance(item, str):
+                    duty_txt = item.strip()
+                    paths_val: list[str] = []
+                elif isinstance(item, dict) and isinstance(item.get("duty"), str):
+                    duty_txt = item["duty"].strip()
+                    raw_paths = item.get("allowed_paths")
+                    paths_val = [str(p).strip() for p in raw_paths if str(p).strip()] if isinstance(raw_paths, list) else []
+                else:
+                    raise ValueError
+                if not 0 < len(duty_txt) <= 500:
+                    raise ValueError
+                parts.append(duty_txt)
+                allowed_list.append(paths_val)
+            if len(set(parts)) != len(parts) or set(parts).intersection(fixed):
                 raise ValueError
-            parts = [p.strip() for p in parts]
-            if len(set(parts))!=len(parts) or set(parts).intersection(fixed):
-                raise ValueError
-        except (ValueError,AttributeError):
+        except (ValueError, AttributeError):
             raise ValueError("无法生成互不重复的分工，请重试或改用自定义职责") from None
         slot["_main_duty"] = parts[0]
-        for bot, duty in zip(free,parts[1:]):
+        if allowed_list[0]:
+            slot["_main_allowed_paths"] = allowed_list[0]
+        for bot, duty, paths_val in zip(free, parts[1:], allowed_list[1:]):
             bot["duty"] = duty
+            if paths_val:
+                bot["allowed_paths"] = paths_val
         slot["bots"] = bots
         self.db.add_execution_log(task_id=task_id,slot_id=slot["slot_id"],agent_id=leader["agent_id"],
             status="success",summary="自动分工完成 · 主责与 %d 名自动成员" % len(free),duration_ms=result.latency_ms)
 
+    def _prepare_agent_for_branch(
+        self,
+        task_id: str,
+        agent: dict[str, Any],
+        branch_key: str,
+        *,
+        isolate: bool,
+        allowed_paths: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """按任务工作区权限自动配置工作目录；并行写模式强制分配物理隔离沙箱。"""
+        rec_env = (self.db.get_task_envelope(task_id) or {}).get("envelope") or {}
+        workspace_dir = str(rec_env.get("workspace_dir") or "").strip()
+        if not workspace_dir or rec_env.get("permission_mode") != "workspace_write":
+            return agent
+        cfg_copy = dict(agent.get("endpoint_config") or {})
+        if isolate:
+            handle = self.sandbox.provision(
+                task_id=task_id,
+                branch_key=branch_key,
+                source_dir=workspace_dir,
+                allowed_paths=allowed_paths,
+            )
+            eff_dir = self.sandbox.get_effective_working_dir(task_id, branch_key) or handle.sandbox_dir
+            cfg_copy["working_dir"] = str(eff_dir)
+            cfg_copy["trust_workspace"] = True
+            cfg_copy["sandbox_isolated"] = True
+            cfg_copy["sandbox_write"] = True
+            cfg_copy["sandbox_id"] = handle.sandbox_id
+        else:
+            cfg_copy["working_dir"] = workspace_dir
+            cfg_copy["trust_workspace"] = True
+        return {**agent, "endpoint_config": cfg_copy}
+
+    def get_task_sandbox_report(self, task_id: str) -> dict[str, Any]:
+        return self.sandbox.precheck_task(task_id)
+
+    def merge_task_sandboxes(self, task_id: str, *, allow_out_of_bounds: bool = False) -> dict[str, Any]:
+        return self.sandbox.merge_task(task_id, allow_out_of_bounds=allow_out_of_bounds)
+
+    def discard_task_sandboxes(self, task_id: str) -> dict[str, Any]:
+        return self.sandbox.discard_task(task_id)
+
     async def _parallel_reports(self, task_id, slot, leader, user_prompt, primary):
         limit = asyncio.Semaphore(3)
         workers = []
+        used_vendors: set[str] = {infer_vendor(leader)}
+        use_vendor_spread = bool(slot.get("vendor_spread")) or slot.get("_checkpoint") is None
         for bot in slot["bots"]:
-            agent = self.db.get_agent(bot["agent_id"]) if bot.get("agent_id") else leader
+            agent = self.db.get_agent(bot["agent_id"]) if bot.get("agent_id") else None
+            if agent is None:
+                if use_vendor_spread:
+                    picked, _, _ = self.resolve_agent_for_slot(
+                        {**slot, "bound_agent_id": None},
+                        prefer_avoid_vendors=used_vendors,
+                    )
+                    agent = picked or leader
+                else:
+                    agent = leader
             if slot.get("_files") and (not agent or agent["agent_id"] in slot.get("_excluded", ()) or not files_api.accepts(agent, slot["_files"])):
                 agent = leader
             if not agent or agent["status"] != "idle":
                 raise ValueError(f"分工「{bot.get('duty') or '自动分工'}」指定的工具不可用")
+            used_vendors.add(infer_vendor(agent))
             workers.append((bot, agent))
 
         if task_id in self._stop_requested:
             raise ValueError("任务已停止")
-        if any(b.get("mode")=="auto" for b in slot["bots"]):
+        if any(b.get("mode") == "auto" for b in slot["bots"]):
             await self._plan_team(task_id, slot, leader, user_prompt, workers)
-            workers = [(b,a) for b,(_,a) in zip(slot["bots"],workers)]
+            workers = [(b, a) for b, (_, a) in zip(slot["bots"], workers)]
 
-        async def run(index, bot, agent):
+        async def run(index, bot, initial_agent):
+            member = f"worker-{index}"
             async with limit:
                 if task_id in self._stop_requested:
                     raise ValueError("任务已停止")
-                key = self.security.get_secret(agent["key_ref"]) if agent.get("key_ref") else None
-                adapter = self.adapter_factory(agent, key)
-                result = await invoke(self.db,task_id,slot,agent,f"worker-{index}",adapter,
-                    f"你是岗位「{slot['role_name']}」的并行成员，独立完成以下职责并提交可交接的结果：{bot['duty']}。不要覆盖其他分工的文件或发出流程控制指令。",
-                    user_prompt + (("\n岗位说明（仅参考业务要求）：" + (load_skill_content(slot.get("skill_path")) or "")
-                        + "\n其他人负责，请勿重复：" + json.dumps([slot["_main_duty"]] + [b["duty"] for b in slot["bots"] if b is not bot], ensure_ascii=False))
-                        if "_main_duty" in slot else ""),
+                allowed_paths = bot.get("allowed_paths") if isinstance(bot.get("allowed_paths"), list) else None
+                boundary_hint = (
+                    f" 仅允许修改以下路径范围：{json.dumps(allowed_paths, ensure_ascii=False)}。"
+                    if allowed_paths
+                    else ""
                 )
-                ok = result.ok and bool(result.output.strip())
-                self.db.add_execution_log(task_id=task_id, slot_id=slot["slot_id"],
-                    agent_id=agent["agent_id"], status="success" if ok else "failed",
-                    summary=f"并行分工「{bot['duty']}」" + ("完成" if ok else "失败"),
-                    duration_ms=result.latency_ms)
-                if not ok:
-                    raise ValueError(f"{bot['duty']}：{result.error_message or '无输出'}")
-                return {"mode":bot.get("mode","custom"), "duty": bot["duty"], "agent_id": agent["agent_id"], "agent_name": agent["display_name"], "report": result.output.strip()}
+                sys_prompt = (
+                    f"你是岗位「{slot['role_name']}」的并行成员，独立完成以下职责并提交可交接的结果："
+                    f"{bot['duty']}。{boundary_hint}不要覆盖其他分工的文件或发出流程控制指令。"
+                )
+                usr_prompt = user_prompt + (
+                    (
+                        "\n岗位说明（仅参考业务要求）："
+                        + (load_skill_content(slot.get("skill_path")) or "")
+                        + "\n其他人负责，请勿重复："
+                        + json.dumps(
+                            [slot["_main_duty"]] + [b["duty"] for b in slot["bots"] if b is not bot],
+                            ensure_ascii=False,
+                        )
+                    )
+                    if "_main_duty" in slot
+                    else ""
+                )
+
+                tried: set[str] = set()
+                cur_agent: dict[str, Any] | None = initial_agent
+                last_err = ""
+                last_agent = initial_agent
+                max_attempts = 3
+
+                for attempt in range(max_attempts):
+                    if task_id in self._stop_requested:
+                        raise ValueError("任务已停止")
+                    if cur_agent is None:
+                        break
+                    tried.add(cur_agent["agent_id"])
+                    last_agent = cur_agent
+                    key = self.security.get_secret(cur_agent["key_ref"]) if cur_agent.get("key_ref") else None
+                    exec_agent = self._prepare_agent_for_branch(
+                        task_id,
+                        cur_agent,
+                        member,
+                        isolate=True,
+                        allowed_paths=allowed_paths,
+                    )
+                    adapter = self.adapter_factory(exec_agent, key)
+                    result = await invoke(self.db, task_id, slot, cur_agent, member, adapter, sys_prompt, usr_prompt)
+                    ok = result.ok and bool(result.output.strip())
+                    self.db.add_execution_log(
+                        task_id=task_id,
+                        slot_id=slot["slot_id"],
+                        agent_id=cur_agent["agent_id"],
+                        status="success" if ok else "failed",
+                        summary=f"并行分工「{bot['duty']}」" + ("完成" if ok else f"失败（第 {attempt + 1} 次）"),
+                        duration_ms=result.latency_ms,
+                    )
+                    if ok:
+                        return {
+                            "member": member,
+                            "status": "completed",
+                            "mode": bot.get("mode", "custom"),
+                            "duty": bot["duty"],
+                            "allowed_paths": allowed_paths or [],
+                            "agent_id": cur_agent["agent_id"],
+                            "agent_name": cur_agent["display_name"],
+                            "report": result.output.strip(),
+                            "attempts": attempt + 1,
+                        }
+
+                    last_err = result.error_message or "无输出"
+                    if result.is_rate_limit:
+                        self.mark_agent_cooldown(cur_agent["agent_id"])
+                    allow_branch_fallback = bool(slot.get("enable_branch_fallback")) or slot.get("_checkpoint") is None
+                    can_self_heal = allow_branch_fallback and result.retryable
+                    if not can_self_heal or attempt + 1 >= max_attempts:
+                        break
+                    await asyncio.sleep(0.5 * 2 ** attempt)
+                    if task_id in self._stop_requested:
+                        break
+                    nxt, _, _ = self.resolve_agent_for_slot(
+                        {**slot, "bound_agent_id": None},
+                        exclude_agent_ids=tried,
+                        prefer_avoid_vendors={infer_vendor(cur_agent)},
+                    )
+                    cur_agent = nxt
+
+                return {
+                    "member": member,
+                    "status": "failed",
+                    "mode": bot.get("mode", "custom"),
+                    "duty": bot["duty"],
+                    "allowed_paths": allowed_paths or [],
+                    "agent_id": last_agent["agent_id"],
+                    "agent_name": last_agent["display_name"],
+                    "report": "",
+                    "error": last_err or "执行失败",
+                    "attempts": len(tried),
+                }
 
         async def lead():
             async with limit:
                 return await primary()
 
-        # Every participant sees the same upstream handoff. Gather preserves configured order.
-        results = await asyncio.gather(lead(), *(run(i, bot, agent) for i,(bot,agent) in enumerate(workers,1)), return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
-        return results[0], results[1:]
+        results = await asyncio.gather(lead(), *(run(i, bot, agent) for i, (bot, agent) in enumerate(workers, 1)), return_exceptions=True)
+        if isinstance(results[0], BaseException):
+            raise results[0]
+        allow_partial = bool(slot.get("allow_partial_success")) or slot.get("_checkpoint") is None
+        reports: list[dict[str, Any]] = []
+        for idx, res in enumerate(results[1:], 1):
+            if isinstance(res, UncertainDelivery):
+                raise res
+            if isinstance(res, BaseException):
+                if not allow_partial:
+                    raise res
+                bot_i, ag_i = workers[idx - 1]
+                reports.append({
+                    "member": f"worker-{idx}",
+                    "status": "failed",
+                    "mode": bot_i.get("mode", "custom"),
+                    "duty": bot_i.get("duty", ""),
+                    "allowed_paths": bot_i.get("allowed_paths") or [],
+                    "agent_id": ag_i["agent_id"],
+                    "agent_name": ag_i["display_name"],
+                    "report": "",
+                    "error": str(res) or "执行异常",
+                })
+            else:
+                if not allow_partial and res.get("status") == "failed":
+                    raise ValueError(f"{res.get('duty') or res.get('member')}：{res.get('error') or '无输出'}")
+                reports.append(res)
+        return results[0], reports
+
+    async def retry_parallel_branch(
+        self,
+        task_id: str,
+        member: str,
+        *,
+        note: str = "",
+        step_order: int | None = None,
+    ) -> dict[str, Any]:
+        """精准单路补跑（Surgical Retry）：仅重跑指定并行成员，零重复调用已成功的主责及其他分支。"""
+        row = self.db.get_task_envelope(task_id)
+        if not row:
+            raise KeyError(f"任务不存在: {task_id}")
+        env = dict(row["envelope"] or {})
+        history = list(env.get("step_history") or [])
+        if not history:
+            raise ValueError("该任务暂无已完成的步骤记录，无法单路补跑")
+
+        target_idx: int | None = None
+        for idx in range(len(history) - 1, -1, -1):
+            st = history[idx]
+            if step_order is not None and int(st.get("step_order", -1)) != int(step_order):
+                continue
+            if any(
+                (r.get("member") == member or f"worker-{i}" == member)
+                for i, r in enumerate(st.get("bot_reports") or [], 1)
+            ):
+                target_idx = idx
+                break
+        if target_idx is None:
+            raise KeyError(f"未找到可补跑的并行分支: {member}")
+
+        step_rec = dict(history[target_idx])
+        reports = [dict(r) for r in (step_rec.get("bot_reports") or [])]
+        rep_pos = next(
+            i for i, r in enumerate(reports)
+            if r.get("member") == member or f"worker-{i + 1}" == member
+        )
+        target_rep = reports[rep_pos]
+        duty = str(target_rep.get("duty") or member)
+        allowed_paths = target_rep.get("allowed_paths") if isinstance(target_rep.get("allowed_paths"), list) else None
+
+        slot_stub = {
+            "slot_id": step_rec.get("slot_id") or row.get("current_slot_id") or "slot_retry",
+            "step_order": int(step_rec.get("step_order", 1)),
+            "role_name": step_rec.get("role_name") or "并行补跑",
+            "bound_agent_id": target_rep.get("agent_id"),
+            "required_capabilities": ["text"],
+        }
+        chosen, _, _ = self.resolve_agent_for_slot(slot_stub)
+        if not chosen:
+            raise ValueError("当前没有可用的空闲执行器可用于单路补跑")
+
+        key = self.security.get_secret(chosen["key_ref"]) if chosen.get("key_ref") else None
+        exec_agent = self._prepare_agent_for_branch(
+            task_id,
+            chosen,
+            member,
+            isolate=True,
+            allowed_paths=allowed_paths,
+        )
+        adapter = self.adapter_factory(exec_agent, key)
+        sys_prompt = f"你是岗位「{slot_stub['role_name']}」的并行成员，请单独补跑以下职责并给出完整可交接结果：{duty}。"
+        usr_sections = [f"【用户原始任务】\n{env.get('original_prompt', '')}"]
+        if note.strip():
+            usr_sections.append(f"【针对本路分工的补充/修正要求】\n{note.strip()}")
+        if target_rep.get("report"):
+            usr_sections.append(f"【本路上一版输出（供改进）】\n{target_rep['report']}")
+        res = await invoke(self.db, task_id, slot_stub, chosen, member, adapter, sys_prompt, "\n\n".join(usr_sections))
+        ok = res.ok and bool(res.output.strip())
+        self.db.add_execution_log(
+            task_id=task_id,
+            slot_id=slot_stub["slot_id"],
+            agent_id=chosen["agent_id"],
+            status="success" if ok else "failed",
+            summary=f"单路补跑「{duty}」({member})" + ("成功" if ok else "失败"),
+            duration_ms=res.latency_ms,
+        )
+        if not ok:
+            raise ValueError(f"单路补跑失败：{res.error_message or '无输出'}")
+
+        reports[rep_pos] = {
+            **target_rep,
+            "member": member,
+            "status": "completed",
+            "agent_id": chosen["agent_id"],
+            "agent_name": chosen["display_name"],
+            "report": res.output.strip(),
+            "error": "",
+        }
+        step_rec["bot_reports"] = reports
+        lead_block = str(step_rec.get("deliverable") or "").split("\n\n【并行分工")[0]
+        blocks = [lead_block] if lead_block else []
+        for n, part in enumerate(reports, 1):
+            if part.get("status") == "failed":
+                blocks.append(f"【并行分工 {n} · {part['duty']} · {part['agent_name']} · 失败待补】\n错误：{part.get('error', '未知错误')}")
+            else:
+                blocks.append(f"【并行分工 {n} · {part['duty']} · {part['agent_name']}】\n{part['report']}")
+        new_deliverable = "\n\n".join(blocks)
+        step_rec["deliverable"] = new_deliverable
+        history[target_idx] = step_rec
+
+        def _mutate(cur: dict[str, Any]) -> tuple[dict[str, Any], str | None, str | None, str | None]:
+            e = dict(cur["envelope"] or {})
+            e["step_history"] = history
+            if target_idx == len(history) - 1:
+                e["deliverable"] = new_deliverable
+                e["bot_reports"] = reports
+            return e, cur["current_slot_id"], cur["author_agent"], cur["lock_state"]
+
+        await self.update_envelope_cas(task_id, _mutate)
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "member": member,
+            "agent_id": chosen["agent_id"],
+            "agent_name": chosen["display_name"],
+            "report": res.output.strip(),
+        }
 
     @staticmethod
     def _join_reports(envelope, leader, reports):
         blocks = [f"【岗位主责 · {leader['display_name']}】\n{envelope.deliverable or envelope.summary}"]
         for n, part in enumerate(reports, 1):
-            blocks.append(f"【并行分工 {n} · {part['duty']} · {part['agent_name']}】\n{part['report']}")
+            if part.get("status") == "failed":
+                blocks.append(
+                    f"【并行分工 {n} · {part['duty']} · {part['agent_name']} · 失败待补】\n"
+                    f"失败原因：{part.get('error') or '执行未完成'}（可单独补跑 {part.get('member', f'worker-{n}')}）"
+                )
+            else:
+                blocks.append(f"【并行分工 {n} · {part['duty']} · {part['agent_name']}】\n{part['report']}")
         return envelope.model_copy(update={"deliverable": "\n\n".join(blocks)})
 
     async def _invoke_agent_with_envelope(
@@ -1155,13 +1518,13 @@ class WorkflowOrchestrator:
     ) -> tuple[TaskEnvelopePayload | None, ExecuteResult, bool]:
         """执行单次 Agent 调用，并完成电子面单清洗、1 次原地纠错重生成或纯文本包装。"""
         api_key = self.security.get_secret(agent["key_ref"]) if agent.get("key_ref") else None
-        exec_agent = agent
-        rec_env = (self.db.get_task_envelope(task_id) or {}).get("envelope") or {}
-        if rec_env.get("workspace_dir") and rec_env.get("permission_mode") == "workspace_write":
-            cfg_copy = dict(agent.get("endpoint_config") or {})
-            cfg_copy["working_dir"] = rec_env["workspace_dir"]
-            cfg_copy["trust_workspace"] = True
-            exec_agent = {**agent, "endpoint_config": cfg_copy}
+        exec_agent = self._prepare_agent_for_branch(
+            task_id,
+            agent,
+            "lead",
+            isolate=bool(slot.get("bots")),
+            allowed_paths=slot.get("_main_allowed_paths"),
+        )
         adapter = self.adapter_factory(exec_agent, api_key)
         exec_res = await invoke(self.db,task_id,slot,agent,"lead",adapter,system_prompt,user_prompt)
         if not exec_res.ok:
@@ -1181,6 +1544,9 @@ class WorkflowOrchestrator:
         # 严格 JSON 解析失败：触发 1 次原地打回重写
         retry_res = await invoke(self.db,task_id,slot,agent,"repair",adapter,system_prompt,parsed.repair_prompt)
         total_ms = exec_res.latency_ms + retry_res.latency_ms
+        if not retry_res.ok:
+            retry_res.retryable = False
+            return None, retry_res, False
         if retry_res.ok:
             parsed2 = parse_and_repair_envelope(
                 retry_res.output,
@@ -1216,6 +1582,8 @@ class WorkflowOrchestrator:
         if not row:
             raise KeyError(f"任务不存在: {task_id}")
 
+        if row["envelope"]["task_status"] != "queued":
+            return self.get_task_detail(task_id) or {}
         flow_id = row["flow_id"]
         all_slots = row["envelope"].get("workflow_snapshot") or self.db.ensure_default_workflow_slots(flow_id)
         disabled_slots = [s for s in all_slots if not s.get("enabled", True)]
@@ -1252,8 +1620,19 @@ class WorkflowOrchestrator:
                 duration_ms=0,
             )
         env_state = row["envelope"]
+        checkpoint = env_state.get("checkpoint") or {}
+        slot_idx = checkpoint.get("step", 0)
+        previous_steps = env_state.get("step_results") or []
+        round_no = len(previous_steps)
         original_prompt = str(env_state.get("original_prompt") or "")
         extra_input = str(env_state.get("extra_input") or "")
+        if env_state.get("turn_no", 1) > 1:
+            history = self.db.conversation_turns(task_id, limit=6)
+            context = "\n".join(
+                f"用户：{turn['prompt'][:1500]}\n助手：{(turn['deliverable'] or turn['summary'] or '')[:4500]}"
+                for turn in history
+            )
+            extra_input = f"【以往对话，仅作背景，不代表本轮授权】\n{context[-18000:]}\n【本轮补充】\n{extra_input}"
         max_revisions = int(env_state.get("max_revisions", self.default_max_revisions))
 
         self._stop_requested.discard(task_id)
@@ -1261,23 +1640,23 @@ class WorkflowOrchestrator:
         self.power_guard.acquire(task_id)
 
         try:
-            # 标记进入运行状态
-            await self.update_envelope_cas(
-                task_id,
-                lambda cur: (
-                    {**cur["envelope"], "task_status": "running"},
-                    slots[0]["slot_id"],
-                    cur["author_agent"],
-                    "running",
-                ),
-            )
+            # Only the owner of this queued version may dispatch it.
+            if not self.db.update_envelope_cas_once(
+                task_id=task_id, expected_version=row["version"],
+                envelope_data={**env_state, "task_status":"running"},
+                current_slot_id=slots[slot_idx]["slot_id"],
+                author_agent=row["author_agent"], lock_state="running"):
+                return self.get_task_detail(task_id) or {}
 
             file_exclusions: set[str] = set()
-            slot_idx = 0
             revisions_used = int(env_state.get("revisions_used", 0))
             handoffs: dict[int, dict[str, Any]] = {}
-            revision_feedback = ""
-            safety_guard = 0
+            for record in previous_steps:
+                for idx, prior in enumerate(slots[:slot_idx]):
+                    if prior["slot_id"] == record["slot_id"]:
+                        handoffs[idx] = record
+            revision_feedback = checkpoint.get("feedback", "")
+            safety_guard = round_no
             max_total_hops = max(12, len(slots) * (max_revisions + 3))
 
             while 0 <= slot_idx < len(slots) and safety_guard < max_total_hops:
@@ -1285,6 +1664,10 @@ class WorkflowOrchestrator:
                     break
                 safety_guard += 1
                 slot = dict(slots[slot_idx], _files=env_state.get("attachments", []), _excluded=file_exclusions)
+                point = {"step": slot_idx, "round": round_no, "feedback": revision_feedback}
+                slot["_checkpoint"] = point
+                await self.update_envelope_cas(task_id, lambda cur: (
+                    {**cur["envelope"], "checkpoint": point}, slot["slot_id"], cur["author_agent"], "running"))
                 tried_agents: set[str] = set()
                 step_envelope: TaskEnvelopePayload | None = None
                 used_agent: dict[str, Any] | None = None
@@ -1311,7 +1694,7 @@ class WorkflowOrchestrator:
                         exclude_agent_ids=tried_agents | file_exclusions,
                     )
                     if agent is None:
-                        last_error_msg = fb_reason or "无符合能力要求的空闲工具可用"
+                        last_error_msg = last_error_msg or fb_reason or "无符合能力要求的空闲工具可用"
                         break
 
                     tried_agents.add(agent["agent_id"])
@@ -1344,12 +1727,30 @@ class WorkflowOrchestrator:
                         step_order=int(slot["step_order"]),
                         author_agent=agent["agent_id"],
                     )
+                    # 加载该岗位已批准固化的增量规则（仅影响当前岗位）
+                    approved_patches = self.diagnosis.list_approved_for_slot(slot["slot_id"])
+                    if approved_patches:
+                        rules_txt = "\n".join(f"- {p['rule_patch']}" for p in approved_patches)
+                        system_prompt += f"\n\n【本岗位已批准的执行规则】\n{rules_txt}"
+
                     user_prompt = self._build_step_user_prompt(
                         original_prompt=original_prompt,
                         extra_input=extra_input,
                         prev_envelope=handoffs.get(slot_idx - 1),
                         revision_feedback=revision_feedback,
                     )
+
+                    # 若为审校打回重做：先诊断再定点打运行期局部补丁（最多 3 次，绝不改动原模板）
+                    trial_patch: dict[str, Any] | None = None
+                    if revision_feedback:
+                        trial_patch = self.diagnosis.diagnose_and_create_trial(
+                            task_id=task_id,
+                            slot_id=slot["slot_id"],
+                            role_name=slot["role_name"],
+                            review_feedback=revision_feedback,
+                        )
+                        if trial_patch:
+                            system_prompt, user_prompt = apply_patch_to_inputs(system_prompt, user_prompt, trial_patch)
 
                     user_prompt += files_api.context(slot["_files"])
                     async def primary():
@@ -1372,7 +1773,11 @@ class WorkflowOrchestrator:
                             break
                     else:
                         # Retrying the primary must not repeat successful side work.
-                        outcome = await primary()
+                        try:
+                            outcome = await primary()
+                        except Exception as exc:
+                            last_error_msg = str(exc) or "执行中断，需核对提交状态"
+                            break
                     if task_id in self._stop_requested:
                         break
                     env_obj, exec_res, was_repaired = outcome
@@ -1382,6 +1787,8 @@ class WorkflowOrchestrator:
                     if exec_res.ok and env_obj is not None:
                         step_envelope = env_obj
                         used_agent = agent
+                        if trial_patch:
+                            self.diagnosis.mark_verified(trial_patch["patch_id"])
                         self.db.add_execution_log(
                             task_id=task_id,
                             slot_id=slot["slot_id"],
@@ -1402,12 +1809,8 @@ class WorkflowOrchestrator:
                     should_cooldown = bool(exec_res.is_rate_limit)
                     if should_cooldown:
                         self.mark_agent_cooldown(agent["agent_id"])
-                    if should_cooldown:
-                        fail_suffix = "（触发限流，已置入冷却并尝试备用执行器）"
-                    elif exec_res.is_timeout:
-                        fail_suffix = "（单次响应超时，正在尝试备用执行器，未锁定额度冷却）"
-                    else:
-                        fail_suffix = "（正在尝试备用执行器）"
+                    retry = exec_res.retryable and len(tried_agents) < 3
+                    fail_suffix = "（限流，尝试备用执行器）" if retry else ""
                     self.db.add_execution_log(
                         task_id=task_id,
                         slot_id=slot["slot_id"],
@@ -1416,6 +1819,9 @@ class WorkflowOrchestrator:
                         summary=f"[{slot['role_name']}] 工具「{agent['display_name']}」执行失败：{last_error_msg}{fail_suffix}",
                         duration_ms=exec_res.latency_ms,
                     )
+                    if not retry:
+                        break
+                    await asyncio.sleep(0.5 * 2 ** (len(tried_agents) - 1))
 
                 if task_id in self._stop_requested:
                     break
@@ -1521,12 +1927,14 @@ class WorkflowOrchestrator:
                         "deliverable": step_envelope.deliverable,
                         "latest_envelope": step_record,
                         "step_results": prev_steps,
+                        "checkpoint": None,
                     }
                     return next_env_payload, next_slot_id, used_agent["agent_id"], next_lock
 
                 await self.update_envelope_cas(task_id, _apply_step)
                 self.render_readonly_board()
 
+                round_no += 1
                 handoffs[slot_idx] = step_record
                 gate_decision = "continue"
 
@@ -1535,7 +1943,7 @@ class WorkflowOrchestrator:
                     ev = asyncio.Event()
                     self._approval_events[task_id] = ev
                     timeout_skip_sec = max(0, int(slot.get("timeout_skip_sec", 180)))
-                    gate_id = f"{task_id}:{slot['slot_id']}:{safety_guard}"
+                    gate_id = self._gate_id(task_id, slot["slot_id"], safety_guard, env_state)
                     deadline_ts = (time.time() + timeout_skip_sec) if timeout_skip_sec > 0 else 0.0
                     gate_entry: dict[str, Any] = {
                         "gate_id": gate_id,
@@ -1728,6 +2136,9 @@ class WorkflowOrchestrator:
         except asyncio.CancelledError:
             try:
                 cur_row = self.db.get_task_envelope(task_id)
+                if (cur_row and cur_row["envelope"].get("task_status") == "waiting_approval"
+                        and task_id not in self._stop_requested):
+                    raise
                 if cur_row and cur_row["envelope"].get("task_status") not in ("completed", "stopped"):
                     await self.update_envelope_cas(
                         task_id,
@@ -1833,10 +2244,10 @@ class WorkflowOrchestrator:
         rows = self.db.list_task_envelopes(limit=limit)
         items: list[dict[str, Any]] = []
         fallback = self.db.list_workflow_slots()
+        totals = self.db.execution_totals([row["task_id"] for row in rows])
         for row in rows:
             env = row["envelope"]
-            logs = self.db.list_execution_logs(row["task_id"])
-            total_ms = sum(max(0, int(lg.get("duration_ms") or 0)) for lg in logs)
+            total_ms = totals.get(row["task_id"], 0)
             steps = [s for s in (env.get("workflow_snapshot") or fallback) if s.get("enabled", True)]
             index = next((i for i,s in enumerate(steps,1) if s["slot_id"]==row["current_slot_id"]),0)
             items.append(
@@ -1850,7 +2261,7 @@ class WorkflowOrchestrator:
                     "version": row["version"],
                     "current_slot_id": row["current_slot_id"],
                     "author_agent": row["author_agent"],
-                    "original_prompt": str(env.get("original_prompt") or ""),
+                    "original_prompt": str(env.get("thread_title") or env.get("original_prompt") or ""),
                     "extra_input": str(env.get("extra_input") or ""),
                     "attachments": env.get("attachments", []),
                     "summary": str(env.get("summary") or ""),

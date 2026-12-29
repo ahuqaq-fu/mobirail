@@ -1,0 +1,33 @@
+body{--caption:40px}
+#windowBar{position:fixed;inset:0 0 auto;height:var(--caption);display:flex;align-items:center;background:var(--bg);color:var(--ink);border-bottom:1px solid var(--line);user-select:none;z-index:10000;font-size:13px;box-sizing:border-box}
+#windowBar strong{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;margin:0 18px 0 14px}
+#windowBar strong:before{content:"";background:url("/static/app_icon.png") center/contain no-repeat;width:22px;height:22px}
+#windowBar nav,.caption-buttons:not([hidden]){display:flex;align-items:center;height:100%;flex:none}
+#windowBar button{color:inherit;border:0;background:none;box-shadow:none;font:inherit;padding:0 11px;height:29px;border-radius:6px;cursor:default;white-space:nowrap}
+#windowBar button:hover:not(:disabled),#windowBar button[aria-expanded=true],#windowBar button:focus-visible{background:var(--hover)}
+#windowBar button:disabled{opacity:.4}
+#windowBar .drag-space{align-self:stretch;flex:1;min-width:20px}
+#windowBar .menu-popup{position:fixed;top:calc(var(--caption) - 3px);border:1px solid var(--line);border-radius:10px;box-shadow:0 7px 22px #0002;background:var(--surface);min-width:212px;max-height:calc(100dvh - 55px);overflow:auto;padding:5px}
+#windowBar .menu-popup button{display:flex;align-items:center;justify-content:space-between;gap:24px;width:100%;height:34px;text-align:left}
+#windowBar kbd{color:var(--muted);font:12px var(--font-sans);border:0;background:none}
+#windowBar .caption-buttons button{width:46px;height:100%;border-radius:0;display:grid;place-items:center;position:relative}
+.caption-buttons button:before{content:"";width:11px;height:0;border-top:1px solid}
+.caption-buttons button:nth-child(2):before{height:10px;border:1px solid;border-radius:2px;box-sizing:border-box}
+.maximized .caption-buttons button:nth-child(2):before{box-shadow:2px -2px var(--bg),3px -3px currentColor;transform:translate(-1px,1px)}
+#windowBar .caption-buttons button:last-child:hover{background:#c42b1c;color:white}
+.caption-buttons button:last-child:before,.caption-buttons button:last-child:after{content:"";position:absolute;width:14px;border-top:1px solid;transform:rotate(45deg)}
+.caption-buttons button:last-child:after{transform:rotate(-45deg)}
+.edge{position:fixed;z-index:10001}
+.maximized .edge{display:none}
+.edge.n,.edge.s{left:6px;right:6px;height:4px;cursor:ns-resize}
+.edge.e,.edge.w{top:6px;bottom:6px;width:4px;cursor:ew-resize}
+.edge.ne,.edge.sw,.edge.nw,.edge.se{width:6px;height:6px;cursor:nwse-resize}
+.edge.ne,.edge.sw{cursor:nesw-resize}
+.edge:is(.nw,.n,.ne){top:0}.edge:is(.sw,.s,.se){bottom:0}.edge:is(.w,.sw,.nw){left:0}.edge:is(.e,.se,.ne){right:0}
+body #deskBar,body #deskSide .side-top-bar,body #deskFoot,body #modelNav{display:none!important}
+body #deskSide,body.inspectOpen #inspector,body #swarmBoardOverlay{top:var(--caption)!important;max-height:calc(100dvh - var(--caption))}
+body #deskSide{padding-top:14px}
+body[data-page=settings]{padding-top:var(--caption);box-sizing:border-box}
+body[data-page=settings] .bento-shell,body[data-page=settings] #mobileRemoteModal,body[data-page=settings] #mobileRemoteModal>.modal-card{height:calc(100dvh - var(--caption))!important}
+@media(max-width:620px){#windowBar strong{display:none}#windowBar nav button{padding:0 7px}#windowBar .caption-buttons button{width:30px}}
+@media(max-width:410px){#windowBar nav button{padding:0 4px;font-size:12px}#windowBar .drag-space{min-width:8px}}

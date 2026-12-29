@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from app import process_supervisor as supervisor
 import json
 import os
 import shutil
@@ -180,29 +181,8 @@ def _extract_cli_text(raw_stdout: str) -> str:
     return cleaned
 
 
-def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-    """跨平台强杀子进程及其衍生进程树（Windows 使用静默无弹窗 taskkill /T /F）。"""
-    pid = getattr(proc, "pid", None)
-    if pid and sys.platform == "win32":
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=3,
-                check=False,
-                creationflags=_WIN_NO_WINDOW_FLAGS,
-            )
-            return
-        except Exception:
-            pass
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
-
-
 class CliMcpAdapter(BaseAdapter):
+    may_open_login = True
     adapter_type = "cli_mcp"
 
     def _resolve_command_path(self) -> Path:
@@ -265,30 +245,12 @@ class CliMcpAdapter(BaseAdapter):
         }
         if env is not None:
             spawn_kwargs["env"] = env
-        if sys.platform == "win32":
-            spawn_kwargs["creationflags"] = _WIN_NO_WINDOW_FLAGS
-
-        proc = await asyncio.create_subprocess_exec(*argv, **spawn_kwargs)
-        stdin_bytes = stdin_text.encode("utf-8") if stdin_text is not None else None
+        proc = await supervisor.spawn(*argv, **spawn_kwargs)
         try:
-            stdout_b, stderr_b = await asyncio.wait_for(
-                proc.communicate(input=stdin_bytes),
-                timeout=timeout_sec,
-            )
-        except (asyncio.TimeoutError, TimeoutError):
-            _kill_process_tree(proc)
-            try:
-                await proc.wait()
-            except Exception:
-                pass
-            raise asyncio.TimeoutError()
-        except asyncio.CancelledError:
-            _kill_process_tree(proc)
-            try:
-                await proc.wait()
-            except Exception:
-                pass
-            raise
+            data = stdin_text.encode("utf-8") if stdin_text is not None else None
+            stdout_b, stderr_b = await asyncio.wait_for(supervisor.communicate(proc, data), timeout_sec)
+        finally:
+            await supervisor.stop(proc)
         return (
             int(proc.returncode or 0),
             clean_output(stdout_b, max_out_len),
@@ -325,7 +287,7 @@ class CliMcpAdapter(BaseAdapter):
                         raw_preview=err or out,
                     )
 
-            if has_prompt_placeholder and suffix != ".py":
+            if (has_prompt_placeholder or resolved.stem.lower() in {"agy", "gemini", "workbuddy", "antigravity"}) and suffix != ".py":
                 # 含 {prompt} 运行参数的 CLI 工具（如 agy.exe / gemini），改用 --version 轻探测（零额度消耗）
                 argv = self._build_exec_argv(resolved, ["--version"])
                 code, out, err = await self._run_exec(argv, min(self.timeout_sec, 10.0))
@@ -389,6 +351,13 @@ class CliMcpAdapter(BaseAdapter):
         started = time.perf_counter()
         try:
             resolved = self._resolve_command_path()
+            if resolved.stem.lower() == "agy" and not getattr(self, "interactive_authorization", False):
+                from app.adapters.acp import AcpAdapter
+                args = self.endpoint_config.get("args") or []
+                if args not in ([], ["--output-format", "text", "-p", "{prompt}"], ["-p", "{prompt}"], ["acp"]):
+                    return ExecuteResult(False, "", 0, error_message="自定义 Antigravity 参数需要配置为 ACP 模式", not_submitted=True)
+                peer = AcpAdapter(dict(self.endpoint_config, args=["acp"], cli_transport="acp"))
+                return await peer.execute(system_prompt, user_prompt)
             combined_prompt = (
                 f"{system_prompt.strip()}\n\n{user_prompt.strip()}"
                 if system_prompt.strip()
@@ -437,6 +406,10 @@ class CliMcpAdapter(BaseAdapter):
                 exec_env = os.environ.copy()
                 exec_env.setdefault("GEMINI_CLI_TRUST_WORKSPACE", "true")
 
+            if resolved.stem.lower() in {"python", "python3"} or resolved.suffix.lower() == ".py":
+                exec_env = dict(exec_env or os.environ, PYTHONIOENCODING="utf-8")
+            if resolved.stem.lower() == "gemini" and not getattr(self, "interactive_authorization", False):
+                exec_env = dict(exec_env or os.environ, NO_BROWSER="true", CI="true")
             argv = self._build_exec_argv(resolved, exec_args)
             code, out, err = await self._run_exec(
                 argv,
@@ -449,13 +422,19 @@ class CliMcpAdapter(BaseAdapter):
 
             if resolved.name.lower()=="workbuddy.exe" and any(x in (err+out).lower() for x in ("authentication required","please use /login","not logged in","please sign in")):
                 return ExecuteResult(False,"",latency_ms,error_message="WorkBuddy CLI 需要单独登录，未收到模型正文")
+            if code == 0 and re.match(r"(?i)^(authentication required|please sign in|not logged in)", out.strip()):
+                return ExecuteResult(False,"",latency_ms,error_message="认证失效",not_submitted=True)
             if code != 0:
+                from app.execution import classify, State
+                if classify(ExecuteResult(False,"",0,error_message=err+" "+out)) == State.AUTH:
+                    return ExecuteResult(False,"",latency_ms,error_message="认证失效",not_submitted=True)
                 err_lower = (err+" "+out).lower()
-                is_rl = ("429" in err_lower) or ("rate limit" in err_lower) or ("quota" in err_lower)
+                is_rl = ("429" in err_lower) or ("rate limit" in err_lower)
                 return ExecuteResult(
                     ok=False,
                     output="",
                     latency_ms=latency_ms,
+                    failure_kind="crashed" if code < 0 or code >= 0xC0000000 else "",
                     error_message=err[:300] or f"本地 CLI 退出码非零 ({code})",
                     retryable=True,
                     is_rate_limit=is_rl,

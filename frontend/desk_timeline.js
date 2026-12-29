@@ -11,14 +11,29 @@
       test: (text, status) => status === "stopped" || status === "cancelled" || /主动停止|已停止|紧急停止|cancelled|stopped/i.test(text),
     },
     {
+      key: "authorization",
+      label: "等待授权",
+      test: text => /认证失效|完成授权|授权验证|需要验证|主动授权|人机验证/.test(text),
+    },
+    {
+      key: "crashed",
+      label: "程序异常退出",
+      test: text => /程序异常退出|程序崩溃/.test(text),
+    },
+    {
       key: "network",
       label: "网络连接异常",
       test: (text) => /network|fetch|econnrefused|econnreset|dns|socket|断网|连接中断|无法连接|connection refused|offline/i.test(text),
     },
     {
       key: "quota",
-      label: "额度不足或限流",
-      test: (text) => /429|rate[_ -]?limit|quota|insufficient_quota|额度不足|余额不足|限流|请求受限/i.test(text),
+      label: "额度不足",
+      test: text => /quota|额度耗尽|额度不足|余额不足/i.test(text),
+    },
+    {
+      key: "rate_limit",
+      label: "请求过于频繁",
+      test: text => /429|rate[_ -]?limit|限流|请求受限|请求过于频繁/i.test(text),
     },
     {
       key: "permission",

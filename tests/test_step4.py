@@ -280,6 +280,7 @@ class Step4AcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("cmd-expired-30min-ago", ids)
 
     # 4. 只读安装目录（模拟 Program Files）与中文空格路径兼容性验证
+    @patch.dict("os.environ", {"LAO_DATA_DIR": ""})
     async def test_4_readonly_install_dir_and_chinese_path_fallback(self) -> None:
         with tempfile.TemporaryDirectory(prefix="程序 安装 只读_") as ro_root, tempfile.TemporaryDirectory(
             prefix="用户 中文 数据_"

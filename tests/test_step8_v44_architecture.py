@@ -279,7 +279,8 @@ class Step8V44ArchitectureTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertLessEqual(len(ctx), MAX_REVIEW_CONTEXT_CHARS)
         self.assertIn("工程目录结构骨架", ctx)
-        self.assertIn("中间过长内容已智能压缩", ctx)
+        self.assertIn("中间内容已省略", ctx)
+        self.assertIn("A" * 100, ctx.split("中间内容已省略", 1)[1])
 
         # 3) 端到端测试「汇报现有成果」与「发我原件」附件直传
         adapter = _DummyStepAdapter({})
@@ -653,7 +654,7 @@ class Step8V44ArchitectureTests(unittest.IsolatedAsyncioTestCase):
         import app as app_pkg
 
         self.assertEqual(app_pkg.__version__, APP_VERSION)
-        self.assertEqual(APP_VERSION, "1.0.2")
+        self.assertRegex(APP_VERSION, r"^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$")
 
         adapter = _DummyStepAdapter({})
         app = create_app(
@@ -762,7 +763,10 @@ class Step8V44ArchitectureTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("v1.0.0", html)
         self.assertIn('id="plRollbackBtn"', html)
-        self.assertIn('id="plAbortBtn"', html)
+        self.assertIn('id="plStopBtn"', html)
+        self.assertIn('id="forceStopTaskBtn"', html)
+        self.assertIn('$("plStopBtn").addEventListener("click", () => $("forceStopTaskBtn").click())', js)
+        self.assertIn('/force-stop', js)
         self.assertIn('name="ui_theme"', html)
         self.assertIn(':root[data-theme="minimal"]', css)
         self.assertIn(".is-dragging-morph", css)

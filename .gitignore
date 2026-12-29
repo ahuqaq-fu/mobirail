@@ -37,3 +37,27 @@ mobile/android/build/
 *.keystore
 *.p12
 *.pem
+
+# Local state, diagnostic exports and personal working notes
+/.localbuild/
+/_backups/
+/build/*
+!/build/build_windows.py
+!/build/installer.iss
+/docs/*
+!/docs/public/
+/版本解读/
+/tools/check-package/
+*.log
+*.sqlite*
+*.db-*
+*.key
+*.pfx
+*.zip
+*.exe
+*.lnk
+*.bak
+*.jsonl
+.vscode/
+.idea/
+*.tmp

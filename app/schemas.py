@@ -101,6 +101,8 @@ class AgentStatusPatchRequest(BaseModel):
 
 
 class AgentResponse(BaseModel):
+    login_state: str = "unknown"
+    requires_authorization: bool = False
     agent_id: str
     display_name: str
     adapter_type: AdapterType

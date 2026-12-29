@@ -42,7 +42,8 @@ class Teams(unittest.IsolatedAsyncioTestCase):
                 return ExecuteResult(ok=True,output=output,latency_ms=3)
 
         with tempfile.TemporaryDirectory() as tmp:
-            app=create_app(data_dir=Path(tmp),force_fallback_vault=True,adapter_factory=lambda *_:Mock())
+            app=create_app(data_dir=Path(tmp),force_fallback_vault=True,adapter_factory=lambda *_:Mock(),enable_ntfy_listener=False)
+            app.state.orchestrator.ntfy_service = None  # 只测岗位交接，不请求通知服务
             db=app.state.db
             db.ensure_builtin_tool_pool()
             slots=[dict(step_order=i+1,role_name=f"Stage{i}",bound_agent_id="builtin_antigravity",

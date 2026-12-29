@@ -69,6 +69,20 @@ _LOOP_PROFILE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[
 )
 
 
+# Each persistent browser starts its own renderer and Playwright driver.
+# Limit only the browser fallback; connected tabs and APIs remain independent.
+_BROWSER_LIMITS = weakref.WeakValueDictionary()
+
+
+def _browser_slots() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    slots = _BROWSER_LIMITS.get(loop_id)
+    if slots is None:
+        slots = asyncio.Semaphore(2)
+        _BROWSER_LIMITS[loop_id] = slots
+    return slots
+
+
 def _get_profile_lock(profile_dir: Path) -> asyncio.Lock:
     loop = asyncio.get_running_loop()
     locks = _LOOP_PROFILE_LOCKS.get(loop)
@@ -277,6 +291,12 @@ class WebPlaywrightAdapter(BaseAdapter):
         overrides = load_selector_overrides(data_dir=data_dir)
         if chosen_key in overrides:
             base_spec.update(overrides[chosen_key])
+        # Phase 7: 合并 W3C 无障碍语义定位与本地自愈缓存作为抗改版兜底
+        from app.web_semantics import WebSemanticsCache
+        aria_rules = WebSemanticsCache(data_dir=data_dir).get_rules(chosen_key)
+        for lk in _SELECTOR_OVERRIDE_LIST_KEYS:
+            existing = list(base_spec.get(lk) or [])
+            base_spec[lk] = list(dict.fromkeys(existing + list(aria_rules.get(lk) or [])))
         return chosen_key, base_spec
 
     def _resolve_profile_dir(self, provider: str) -> Path:
@@ -347,7 +367,7 @@ class WebPlaywrightAdapter(BaseAdapter):
 
         try:
             from playwright.async_api import async_playwright
-            async with async_playwright() as pw:
+            async with _browser_slots(), async_playwright() as pw:
                 import tempfile
                 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
                     check=await launch_browser(pw,Path(temp),True)
@@ -398,7 +418,7 @@ class WebPlaywrightAdapter(BaseAdapter):
             from app.browser_link import link
             if not trusted_target(provider,target_url):
                 return ExecuteResult(False,"",1,error_message="网页地址与所选服务商不符，未发送任务")
-            dedicated = selected_channel(profile_dir)
+            dedicated = getattr(self, "background_only", False) or selected_channel(profile_dir)
             if not dedicated and link.bound:
                 return await link.execute(provider,combined_prompt,self.timeout_sec)
             from app.ahu_client import AhuClient,BrowserError
@@ -413,8 +433,8 @@ class WebPlaywrightAdapter(BaseAdapter):
                     return ExecuteResult(True,text,int((time.perf_counter()-started)*1000))
             finally:
                 await client.close()
-            async with async_playwright() as pw:
-                context=await launch_browser(pw,profile_dir,getattr(self,"probe_headless",True))
+            async with _browser_slots(), async_playwright() as pw:
+                context=await launch_browser(pw,profile_dir,getattr(self,"background_only",False) or getattr(self,"probe_headless",True))
                 page=await context.new_page()
                 try:
                     await page.goto(target_url,wait_until="domcontentloaded",timeout=25000)
@@ -492,6 +512,6 @@ class WebPlaywrightAdapter(BaseAdapter):
                         logger.warning("Web profile close timed out for %s", provider)
         except Exception as exc:
             msg=(str(exc).strip() or ("等待网页超时，未重发" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__)).splitlines()[0][:180]
-            return ExecuteResult(False,"",int((time.perf_counter()-started)*1000),error_message="浏览器执行失败："+msg)
+            return ExecuteResult(False,"",int((time.perf_counter()-started)*1000),error_message="浏览器执行失败："+msg, is_timeout=isinstance(exc, TimeoutError) or type(exc).__name__=="TimeoutError")
         finally:
             profile_lock.release()

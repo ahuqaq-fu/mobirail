@@ -159,6 +159,28 @@ class Mobile:
             pending=self.pending[0] if self.pending else None,
             state=self.error or ("已联网" if relay else "正在连接" if self.runner else "未开启"))
 
+    async def _once(self, uid, action):
+        # 权限检查先于回放。已提交的占位记录保护崩溃后结果不明的外部操作。
+        unknown = {"error": "无法确认上次操作结果，请先刷新核对，避免重复执行"}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            claim = db.execute("INSERT OR IGNORE INTO requests(id,result) VALUES(?,NULL)", (uid,))
+            if not claim.rowcount:
+                result = db.execute("SELECT result FROM requests WHERE id=?", (uid,)).fetchone()[0]
+                return json.loads(result) if result else unknown
+        try:
+            reply = await action()
+        except HTTPException as exc:
+            reply = {"error": str(exc.detail)[:120] if exc.status_code == 400 else "请求已被拒绝，请检查参数"}
+        except Exception:
+            reply = unknown
+        self.write("UPDATE requests SET result=? WHERE id=?", (json.dumps(reply), uid))
+        return reply
+
+    async def _admin_write(self, request):
+        notice = await self.admin.write(request)
+        self.admin_changes += 1
+        return {"admin": {"notice": notice}}
+
     async def manage(self,key,r):
         async with self.admin_lock:
             if self.devices.get(key)!=2:
@@ -168,16 +190,7 @@ class Mobile:
                     data=await self.admin.read(r)
                     return {"admin":data} if self.devices.get(key)==2 else {"error":"权限已撤销"}
                 uid="admin:"+key+str(uuid.UUID(r["id"]))
-                with closing(sqlite3.connect(self.path)) as db,db:
-                    row=db.execute("SELECT result FROM requests WHERE id=?",(uid,)).fetchone()
-                    if row:
-                        return json.loads(row[0]) if row[0] else {"error":"操作已受理，请刷新查看"}
-                    db.execute("INSERT INTO requests VALUES(?,NULL)",(uid,))
-                notice=await self.admin.write(r)
-                self.admin_changes+=1
-                reply={"admin":{"notice":notice}}
-                self.write("UPDATE requests SET result=? WHERE id=?",(json.dumps(reply),uid))
-                return reply
+                return await self._once(uid, lambda: self._admin_write(r))
             except HTTPException as exc:
                 return {"error":str(exc.detail)[:120] if exc.status_code==400 else "请求已被拒绝，请检查参数"}
             except Exception:
@@ -210,7 +223,7 @@ class Mobile:
                          for t in self.orch.list_tasks(limit=80)]
                 return dict(tasks=tasks,control=bool(self.devices[key]),adminAccess=self.devices[key]==2)
             tid = r.get("task","")
-            t = self.orch.get_task_detail(tid) if tid else None
+            t = self.orch.get_task_detail(tid) if op == "detail" and tid else None
             if op=="detail" and not t:
                 return {"error":"未找到这条任务","gone":True}
             if op=="detail" and t:
@@ -228,51 +241,50 @@ class Mobile:
             if op not in ("run","approve","pause","continue","stop","rollback","delete","save_plan"):
                 return {"error":"不支持的操作"}
             uid = key+str(uuid.UUID(r["id"]))
-            with closing(sqlite3.connect(self.path)) as db, db:
-                row = db.execute("SELECT result FROM requests WHERE id=?",(uid,)).fetchone()
-                if row:
-                    return json.loads(row[0]) if row[0] else {"error":"已受理，请刷新查看"}
-                db.execute("INSERT INTO requests VALUES(?,NULL)",(uid,))
-            if op=="save_plan":
-                result = write_plan(self.orch.db,r)
-            elif op=="delete":
-                if not t or not self.orch.db.delete_task_record(tid,int(r["version"])):
-                    return {"error":"任务尚未结束或已更新，请刷新后再删除"}
-                result = {"message":"两端任务记录已删除","task":""}
-            elif op=="run":
-                prompt = r["prompt"].strip()
-                if not 0<len(prompt)<=5000:
-                    return {"error":"请输入 1 至 5000 字"}
-                extra=str(r.get("extra","")).strip()
-                if len(extra)>5000:
-                    return {"error":"补充要求最多 5000 字"}
-                try:
-                    paths = attachments.uploaded(self.path.parent, key, r.get("files", []))
-                    rec = self.orch.create_task(prompt=prompt,extra_input=extra,attachments=paths)
-                except (ValueError, OSError) as exc:
-                    self.write("DELETE FROM requests WHERE id=?", (uid,))
-                    return {"error":str(exc)}
-                self.orch.launch_task_background(rec["task_id"])
-                result = {"message":"任务已提交","task":rec["task_id"]}
+            return await self._once(uid, lambda: self._task_write(key, r, uid))
+
+    async def _task_write(self, key, r, uid):
+        op = r["op"]
+        tid = r.get("task", "")
+        t = self.orch.get_task_detail(tid) if tid else None
+        if op=="save_plan":
+            result = write_plan(self.orch.db,r)
+        elif op=="delete":
+            if not t or not self.orch.db.delete_task_record(tid,int(r["version"])):
+                return {"error":"任务尚未结束或已更新，请刷新后再删除"}
+            result = {"message":"两端任务记录已删除","task":""}
+        elif op=="run":
+            prompt = r["prompt"].strip()
+            if not 0<len(prompt)<=5000:
+                return {"error":"请输入 1 至 5000 字"}
+            extra=str(r.get("extra","")).strip()
+            if len(extra)>5000:
+                return {"error":"补充要求最多 5000 字"}
+            try:
+                paths = attachments.uploaded(self.path.parent, key, r.get("files", []))
+                rec = self.orch.create_task(prompt=prompt,extra_input=extra,attachments=paths)
+            except (ValueError, OSError) as exc:
+                return {"error":str(exc)}
+            self.orch.launch_task_background(rec["task_id"])
+            result = {"message":"任务已提交","task":rec["task_id"]}
+        else:
+            states = {"rollback":["running","paused","waiting_approval"],"approve":["waiting_approval"],"pause":["running"],"continue":["paused"],
+                      "stop":["running","queued","paused","waiting_approval"]}
+            if not t or t["task_id"]!=tid or t["version"]!=r["version"] or t["status"] not in states[op]:
+                return {"error":"任务已变化，请刷新后再操作"}
+            if op=="approve":
+                res = await self.orch.approve_task(tid,source="mobile")
+            elif op=="rollback":
+                res = await self.orch.rollback_task(tid,source="mobile")
+            elif op=="stop":
+                res = await self.orch.force_stop_task(tid)
             else:
-                states = {"rollback":["running","paused","waiting_approval"],"approve":["waiting_approval"],"pause":["running"],"continue":["paused"],
-                          "stop":["running","queued","paused","waiting_approval"]}
-                if not t or t["task_id"]!=tid or t["version"]!=r["version"] or t["status"] not in states[op]:
-                    return {"error":"任务已变化，请刷新后再操作"}
-                if op=="approve":
-                    res = await self.orch.approve_task(tid,source="mobile")
-                elif op=="rollback":
-                    res = await self.orch.rollback_task(tid,source="mobile")
-                elif op=="stop":
-                    res = await self.orch.force_stop_task(tid)
-                else:
-                    if self.orch._find_target_task_id(explicit_hint=tid)!=tid:
-                        return {"error":"无法定位任务"}
-                    res = await self.orch.handle_remote_command(ParsedRemoteCommand("intervene",op,target_task_id=tid),uid)
-                result = {"message" if res.get("ok") else "error":res.get("message") or "已处理"}
-            self.changes += 1
-            self.write("UPDATE requests SET result=? WHERE id=?",(json.dumps(result),uid))
-            return result
+                if self.orch._find_target_task_id(explicit_hint=tid)!=tid:
+                    return {"error":"无法定位任务"}
+                res = await self.orch.handle_remote_command(ParsedRemoteCommand("intervene",op,target_task_id=tid),uid)
+            result = {"message" if res.get("ok") else "error":res.get("message") or "已处理"}
+        self.changes += 1
+        return result
 
 
 @router.get("")

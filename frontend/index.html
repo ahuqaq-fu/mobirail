@@ -7,7 +7,8 @@
   <title>mobirail · 任务工作台</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico?v=14" />
   <link rel="stylesheet" href="/static/style.css" />
-  <link rel="stylesheet" href="/static/desk.css?v=setting16">
+  <link rel="stylesheet" href="/static/desk.css?v=thread10">
+  <link rel="stylesheet" href="/static/titlebar.css?v=11">
 </head>
 <body>
   <aside id="deskSide"><div id="deskBrand"></div><section class="neo-card pod-history pod-span-12" id="plHistoryPod" data-flip-id="pl-pod-history" aria-label="历史问题与成果档案">
@@ -93,9 +94,9 @@
       <button id="backToList" class="btn-neo">‹ 返回任务</button><div class="bento-12-grid">
         <!-- 舱 1：主控任务舱（跨 7 列） -->
         <section class="neo-card pod-task pod-span-7" data-flip-id="pl-pod-task" aria-label="主控任务舱">
-          <div id="welcome"><svg class="welcome-mark" width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="mrFlowA" x1="8" y1="16" x2="56" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="48%" stop-color="#818CF8"/><stop offset="100%" stop-color="#FB7185"/></linearGradient><linearGradient id="mrFlowB" x1="56" y1="16" x2="10" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34D399"/><stop offset="52%" stop-color="#60A5FA"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient></defs><path d="M22 20C14.8 20 10 25.4 10 32C10 38.6 14.8 44 22 44C30.4 44 33.6 20 42 20C49.2 20 54 25.4 54 32C54 38.6 49.2 44 42 44" stroke="url(#mrFlowA)" stroke-width="6.5" stroke-linecap="round"/><path d="M42 44C33.6 44 30.4 20 22 20" stroke="url(#mrFlowB)" stroke-width="6.5" stroke-linecap="round" opacity="0.92"/></svg><h2>今天要完成什么？</h2><p id="planHint"></p></div>
+          <div id="welcome"><svg class="welcome-mark" width="52" height="52" viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="mrFlowA" x1="8" y1="16" x2="56" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38BDF8"/><stop offset="48%" stop-color="#818CF8"/><stop offset="100%" stop-color="#FB7185"/></linearGradient><linearGradient id="mrFlowB" x1="56" y1="16" x2="10" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34D399"/><stop offset="52%" stop-color="#60A5FA"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient></defs><path d="M22 20C14.8 20 10 25.4 10 32C10 38.6 14.8 44 22 44C30.4 44 33.6 20 42 20C49.2 20 54 25.4 54 32C54 38.6 49.2 44 42 44" stroke="url(#mrFlowA)" stroke-width="6.5" stroke-linecap="round"/><path d="M42 44C33.6 44 30.4 20 22 20" stroke="url(#mrFlowB)" stroke-width="6.5" stroke-linecap="round" opacity="0.92"/></svg><h2>交给轨道，其余放心</h2><p id="planHint">随时发任务，随时看结果</p></div>
 <div id="requestText"></div>
-<div id="deskThreadTimeline" class="desk-thread-timeline" aria-label="任务执行时间线"></div><div class="pod-head">
+<div id="previousTurns"></div><div id="deskThreadTimeline" class="desk-thread-timeline" aria-label="任务执行时间线"></div><div class="pod-head">
             <div class="pod-title-row">
               <span class="neo-badge badge-coral">任务</span>
               <h2 class="pod-title" id="plProgressHeadline">当前进度 0/4：尚未开始</h2>
@@ -130,7 +131,7 @@
               <div id="fileRows"></div>
             </div>
             <div class="pod-actions-row">
-              <button type="button" class="btn-neo btn-neo-primary" id="plDispatchBtn" title="发布任务（Enter）" aria-label="发布任务"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
+              <button type="button" class="btn-neo btn-neo-primary" id="plDispatchBtn" title="发送（Enter）" aria-label="发送"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
               <button type="button" class="btn-neo btn-neo-mint hidden" id="plApproveBtn">批准并继续</button>
               <button type="button" class="btn-neo btn-neo-sky hidden" id="plRetryBtn">重新发起任务</button>
               <button type="button" class="btn-neo btn-neo-danger hidden" id="plStopBtn">停止任务</button>
@@ -162,17 +163,9 @@
               <p class="pod-sub">验收无误后可直接复制或导出 Markdown 存档</p>
             </div>
             <div class="head-actions">
-              <button type="button" class="btn-neo btn-neo-soft btn-sm" id="plCopyDeliverableBtn">复制成果</button>
-              <button type="button" class="btn-neo btn-neo-mint btn-sm hidden" id="plArchiveBtn">导出 .md</button>
             </div>
           </div>
           <div id="plDeliverableMarkdown" class="pl-md-preview">派发任务后，最终成果会以清晰排版展示在这里。</div>
-          <div id="deskContinueBar" class="desk-continue-bar" hidden>
-            <div class="continue-bar-row">
-              <textarea id="deskContinueInput" class="neu-input" rows="1" placeholder="继续输入要求，按 Enter 发送…"></textarea>
-              <button type="button" class="btn-neo btn-neo-primary" id="deskContinueBtn" title="继续发送（Enter）" aria-label="继续发送"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
-            </div>
-          </div>
         </section>
 
         <!-- 舱 5：历史问题与成果档案（持久化保留，跨 12 列） -->
@@ -776,7 +769,9 @@
           <button type="button" class="settings-back-btn" id="settingsBackBtn">← 返回任务</button>
           <nav id="settingsNav" aria-label="设置分类">
             <button type="button" data-sc="general" class="active">常规</button>
+            <button type="button" data-sc="agents">模型与执行器</button>
             <button type="button" data-sc="projects">项目分组</button>
+            <button type="button" data-sc="plugins">插件</button>
             <button type="button" data-sc="mobile">手机连接</button>
             <button type="button" data-sc="advanced">高级</button>
           </nav>
@@ -947,8 +942,9 @@
   <script src="/static/copy_mapping.js"></script>
   <script src="/static/flip_animator.js"></script>
   <script src="/static/desk_timeline.js?v=20261227k"></script>
-  <script src="/static/desk.js?v=setting16"></script>
-  <script src="/static/app.js?v=20261227p"></script>
+  <script src="/static/titlebar.js?v=11"></script>
+  <script src="/static/desk.js?v=thread10"></script>
+  <script src="/static/app.js?v=thread10"></script>
 <dialog id="fileRules">
   <form id="fileRuleForm" class="neu-form-stack">
     <strong>本地附件读取</strong>

@@ -289,3 +289,68 @@ async def get_external_session_timeline(session_id: str, limit: int = 25) -> dic
     if not detail:
         raise HTTPException(status_code=404, detail="找不到对应的外部会话")
     return detail
+
+
+@router.get("/external-sessions/{session_id}/review-preview")
+async def get_external_review_preview(session_id: str, request: Request) -> dict[str, Any]:
+    """只读返回外部会话脱敏复核草稿及自动推荐的异构复核模型（供用户先确认）。"""
+    from fastapi import HTTPException
+    from app.external_monitor import build_external_review_preview
+
+    preview = await asyncio.to_thread(build_external_review_preview, session_id)
+    if not preview:
+        raise HTTPException(status_code=404, detail="找不到对应的外部会话")
+    orch = request.app.state.orchestrator
+    recommended, _, _ = orch.resolve_agent_for_slot(
+        {"required_capabilities": ["text"], "bound_agent_id": None},
+        prefer_avoid_vendors={preview["source_vendor"]},
+    )
+    return {
+        "preview": preview,
+        "recommended_agent": (
+            {
+                "agent_id": recommended["agent_id"],
+                "display_name": recommended["display_name"],
+            }
+            if recommended
+            else None
+        ),
+    }
+
+
+@router.post("/external-sessions/{session_id}/review", status_code=202)
+async def launch_external_cross_review(session_id: str, request: Request) -> dict[str, Any]:
+    """经用户显式脱敏确认后，拉进 MobiRail 并选用异构模型启动独立交叉复核。"""
+    from fastapi import HTTPException
+    from app.external_monitor import build_external_review_preview
+
+    body = await request.json()
+    if not isinstance(body, dict) or body.get("confirmed") is not True:
+        raise HTTPException(status_code=400, detail="请先审阅脱敏预览并显式确认（confirmed=true）后再发起复核")
+    preview = await asyncio.to_thread(build_external_review_preview, session_id)
+    if not preview:
+        raise HTTPException(status_code=404, detail="找不到对应的外部会话")
+
+    orch = request.app.state.orchestrator
+    explicit_aid = str(body.get("agent_id") or "").strip() or None
+    chosen = orch.db.get_agent(explicit_aid) if explicit_aid else None
+    if chosen is None:
+        chosen, _, _ = orch.resolve_agent_for_slot(
+            {"required_capabilities": ["text"], "bound_agent_id": None},
+            prefer_avoid_vendors={preview["source_vendor"]},
+        )
+    review_prompt = str(body.get("review_prompt") or "").strip() or preview["suggested_review_prompt"]
+    created = orch.create_task(
+        prompt=review_prompt,
+        agent_id=chosen["agent_id"] if chosen else None,
+        permission_mode="readonly",
+    )
+    if body.get("auto_run", True):
+        orch.launch_task_background(created["task_id"])
+    return {
+        "ok": True,
+        "task_id": created["task_id"],
+        "source_vendor": preview["source_vendor"],
+        "review_agent_id": chosen["agent_id"] if chosen else None,
+        "review_agent_name": chosen["display_name"] if chosen else None,
+    }

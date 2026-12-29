@@ -246,7 +246,7 @@
 
   // -------- 接入新执行器弹窗（保留全模型一键发现与批量接入中心） --------
   function webVerified(a) {
-    return Boolean(a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"));
+    return Boolean(a.login_state!=="required" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"));
   }
   const webPending = new Set();
   function renderWebEntries() {
@@ -1211,7 +1211,7 @@
     const emptyEl = $("agentEmptyState");
 
     const total = state.allAgents.length;
-    const okCount = state.allAgents.filter((a) => a.status === "idle" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过")).length;
+    const okCount = state.allAgents.filter((a) => a.status === "idle" && a.login_state==="verified" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过")).length;
     $("headerStats").textContent = `执行器 ${total} · 空闲且问答已验证 ${okCount}`;
 
     const doRender = () => {
@@ -1227,8 +1227,10 @@
         .map((a) => {
           const statusCls = a.status === "disabled" ? "disabled" : a.status === "cooldown" ? "cooldown" : "idle";
           const native=["acp","codex_server"].includes(a.endpoint_config?.cli_transport);
-          const realPass=a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过");
-          const healthText=realPass?"问答已验证":a.last_test_msg?.startsWith("实测问答失败")?"问答未通过":a.last_test_ok?"未验证回答":"待检查";
+          const realPass=a.login_state==="verified" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过");
+          const loginLabel=a.login_state==="required"?"待授权":realPass && (a.requires_authorization||a.adapter_type==="web_playwright")?"登录已验证":"登录未知";
+          const detection=a.adapter_type==="cli_mcp" ? (a.last_test_ok?"已检测到程序 · ":"安装待检测 · ") : "";
+          const healthText=detection+loginLabel+" · "+(realPass?"问答已验证":a.last_test_msg?.startsWith("实测问答失败")?"问答未通过":"执行待验证");
           const healthCls=realPass?"ok":"";
           const name = toolDisplayName(a);
           const labels = new Set((a.capabilities || []).map(c => CAP_LABEL_MAP[c] || c));
@@ -1251,7 +1253,7 @@
                 ${a.adapter_type==="web_playwright"?`<button type="button" class="btn-neo btn-neo-soft btn-xs" data-act="web-account" data-id="${escHtml(a.agent_id)}">接入账号</button>
                 <button type="button" class="btn-neo btn-neo-soft btn-xs" data-act="web-auto" data-id="${escHtml(a.agent_id)}" title="优先使用已连接的浏览器">恢复自动</button>`:""}
                 <button type="button" class="btn-neo btn-neo-soft btn-xs" data-act="test" data-id="${escHtml(a.agent_id)}">检查连接</button>
-                <button type="button" class="btn-neo btn-neo-soft btn-xs" data-act="verify" data-id="${escHtml(a.agent_id)}">实测问答</button>
+                <button type="button" class="btn-neo btn-neo-soft btn-xs" data-act="verify" data-id="${escHtml(a.agent_id)}">${a.requires_authorization?"授权并验证":"实测问答"}</button>
                 <button type="button" class="btn-neo btn-neo-soft btn-xs" data-act="toggle" data-id="${escHtml(a.agent_id)}">${a.status === "disabled" ? "启用" : "停用"}</button>
                 <button type="button" class="btn-neo btn-neo-danger btn-xs" data-act="delete" data-id="${escHtml(a.agent_id)}">删除</button>
               </div>
@@ -1297,7 +1299,7 @@
             return;
           }
           if (btn.dataset.act === "test") handleTestAgent(agent, btn);
-          if (btn.dataset.act==="verify" && confirm("发送一条随机校验码给此执行器？可能消耗账号额度。"))handleTestAgent(agent,btn,true);
+          if (btn.dataset.act==="verify" && confirm(agent.requires_authorization?"允许此执行器打开登录页面并发送校验码？可能消耗账号额度。":"发送一条随机校验码给此执行器？可能消耗账号额度。"))handleTestAgent(agent,btn,true);
           if (btn.dataset.act === "toggle") handleToggleAgent(agent);
           if (btn.dataset.act === "delete") openDeleteConfirm(agent);
         });
@@ -1346,14 +1348,14 @@
     btn.disabled = true;
     btn.textContent = "...";
     try {
-      const res = await apiFetch(`/api/agents/${encodeURIComponent(agent.agent_id)}/${verify?"verify-reply":"test"}`, { method: "POST" });
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agent.agent_id)}/${verify?(agent.requires_authorization?"verify-reply?authorize=true":"verify-reply"):"test"}`, { method: "POST" });
       showToast(res.ok ? `「${agent.display_name}」${res.message}` : `「${agent.display_name}」${res.message}`, res.ok ? "success" : "error", 4800);
       await loadAgents();
     } catch (err) {
       showToast(err.message, "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = verify?"实测问答":"检查连接";
+      btn.textContent = verify?(agent.requires_authorization?"授权并验证":"实测问答"):"检查连接";
     }
   }
 
@@ -2124,6 +2126,12 @@
         return;
       }
       if(state.sending)return;
+      const inThread=document.body.dataset.detail==="view";
+      const prior=inThread?state.activeTaskData:null;
+      if(inThread && (!prior || prior.task_id!==state.activeTaskId || !prior.version || live.has(prior.status))){
+        showToast("请等当前任务结束后再发送，输入已保留","info");return;
+      }
+      const epochAtSend=pollEpoch;
       state.sending=true;$("plDispatchBtn").disabled=true;$("plPromptInput").readOnly=$("plExtraInput").readOnly=true;
       try {
         const runBody = {
@@ -2135,13 +2143,17 @@
         };
         if (state.selectedDirectAgentId) runBody.agent_id = state.selectedDirectAgentId;
         if (state.workspaceDir) runBody.workspace_dir = state.workspaceDir;
-        const res = await apiFetch("/api/tasks/run", {
+        if(prior)runBody.expected_version=prior.version;
+        const url=prior?"/api/tasks/"+encodeURIComponent(prior.task_id)+"/turns":"/api/tasks/run";
+        const res = await apiFetch(url, {
           method: "POST",
           body: JSON.stringify(runBody),
         });
-        desk?.created(res.task_id);
+        if(epochAtSend!==pollEpoch){loadHistoryTasks();return;}
+        desk?.created(res.task_id,Boolean(prior));
         state.activeTaskId = res.task_id;
-        state.activeTaskData={task_id:res.task_id,original_prompt:prompt,status:"queued",summary:"任务已提交"};
+        state.activeTaskData={task_id:res.task_id,version:res.version,original_prompt:prompt,status:"queued",summary:"任务已提交",
+          envelope:{turn_no:prior?(prior.envelope?.turn_no||1)+1:1,thread_title:prior?.envelope?.thread_title||prior?.original_prompt||prompt}};
         rows.replaceChildren();$("plPromptInput").value="";$("plExtraInput").value="";
         state.latestDeliverable="";
         document.body.dataset.detail="view";renderPipelineView();
@@ -2149,6 +2161,7 @@
         updateHeroStatus("queued");
         showToast(state.viewMode === "pipeline" ? "任务已提交" : `任务 ${res.task_id} 已开始执行 (v${res.version})`, "success", 2800);
         startTaskPolling(res.task_id);
+        loadHistoryTasks();
       } catch (err) {
         showToast(err.message, "error");
       } finally {state.sending=false;$("plDispatchBtn").disabled=false;$("plPromptInput").readOnly=$("plExtraInput").readOnly=false}
@@ -2175,25 +2188,6 @@
       }
     });
 
-    $("plCopyDeliverableBtn").addEventListener("click", async () => {
-      const text = state.latestDeliverable || state.activeTaskData?.summary || "";
-      if (!text.trim()) {
-        showToast("暂无可复制的内容", "info");
-        return;
-      }
-      try {
-        await navigator.clipboard.writeText(text);
-        showToast("成果已复制到剪贴板", "success", 2400);
-      } catch {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-        showToast("成果已复制", "success", 2400);
-      }
-    });
   }
 
   function renderTimeline(logs) {
@@ -2307,6 +2301,7 @@
   }
 
   async function openHistoryTask(taskId) {
+    if(state.sending)return;
     const epoch=++pollEpoch;clearInterval(state.taskPollTimer);
     if(state.activeTaskId!==taskId){
       state.latestDeliverable="";
@@ -2350,6 +2345,8 @@
 
   function showEditor(item){
     if(state.sending)return;
+    ++pollEpoch;clearInterval(state.taskPollTimer);
+    desk?.draftFor("");
     if(item){
       const old=$("plPromptInput").value;
       if(old && old!==item.original_prompt && !confirm("用这条任务的内容替换当前输入？"))return;
@@ -2358,7 +2355,7 @@
       $("plExtraInput").value=item.extra_input||item.envelope?.extra_input||"";
     }
     document.body.dataset.detail="edit";
-    renderPipelineView();
+    renderPipelineView();desk?.refresh();
     $("plPromptInput").focus();window.scrollTo(0,0);
   }
   function renderHistoryPanels(){
@@ -2397,8 +2394,8 @@
       const header=card.firstElementChild;
       header.setAttribute("aria-expanded",String(open));
       const steps=t.steps||[],step=t.step||0;
-      const label=step?"第 "+step+" / "+steps.length+" 步 · "+(steps[step-1]||""):"";
-      const text=[CM.mapStatus(t.status),(desk?.meta(id).pin?"★ ":"")+(desk?.meta(id).alias||t.original_prompt||"未命名任务"),open?"":label,formatHistoryTime(t.updated_at),open?"⌃":"⌄"];
+      const label=step?step+"/"+steps.length+" "+(steps[step-1]||""):"";
+      const text=[CM.mapStatus(t.status),(desk?.meta(id).pin?"★ ":"")+(desk?.meta(id).alias||t.original_prompt||"未命名任务"),label,formatHistoryTime(t.updated_at).slice(-5),open?"⌃":"⌄"];
       [...header.children].forEach((el,k)=>{if(el.textContent!==text[k])el.textContent=text[k]});
       header.children[1].title=text[1];
       const body=card.lastElementChild;
@@ -2688,7 +2685,7 @@
     $("plStopBtn").classList.toggle("hidden", !isRunning);
     $("plApproveBtn").classList.toggle("hidden", upperStatus !== "WAITING_APPROVAL");
     $("plRetryBtn").classList.toggle("hidden", !["FAILED", "STOPPED"].includes(upperStatus));
-    $("plArchiveBtn").classList.toggle("hidden", upperStatus !== "COMPLETED");
+
     syncTaskControlButtons();
 
     $("plStepSummaryHint").textContent = `共 ${slots.length} 步`;
@@ -2795,13 +2792,6 @@
     $("plApproveBtn").addEventListener("click", () => $("approveTaskBtn").click());
     $("plStopBtn").addEventListener("click", () => $("forceStopTaskBtn").click());
     $("plRetryBtn").onclick=()=>showEditor(state.activeTaskData);
-    $("plArchiveBtn").addEventListener("click", () => {
-      if (state.activeTaskId) {
-        exportHistoryMarkdown(state.activeTaskId);
-      } else {
-        showToast("暂无可导出的任务成果", "info", 2400);
-      }
-    });
     if ($("checkUpdateBtn")) {
       $("checkUpdateBtn").addEventListener("click", async () => {
         const btn = $("checkUpdateBtn");
@@ -3104,7 +3094,7 @@
     initDetailDrawer();
     initWorkbench();
     initHistoryPanels();initRail();
-    desk = createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM,openHistoryTask});
+    desk = createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM,openHistoryTask,exportHistoryMarkdown});
     initMobileRemoteModal();
     initViewModeAndSettings();
 

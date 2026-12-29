@@ -1,4 +1,4 @@
-function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM,openHistoryTask}){
+function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPanels,renderSimpleMarkdown,CM,openHistoryTask,exportHistoryMarkdown}){
   const body=document.body, nav=$("railNav"), project=$("project"), key="mobirail.desk.v1";
   const TL=window.DESK_TIMELINE||{};
   const narrow=()=>innerWidth<960;
@@ -101,7 +101,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
   $("plHistorySearch").placeholder="搜索任务…";
   $("plHistoryList").setAttribute("aria-label","任务记录");
-  $("plPromptInput").placeholder="随时输入任务，或拖入参考文件…";
+  const composer=$("taskComposer");
+  $("pipelineView").append(composer);
+  new ResizeObserver(()=>{if(composer.offsetHeight)
+    body.style.setProperty("--composer-height",composer.offsetHeight+"px");
+  }).observe(composer);
+  $("plPromptInput").placeholder="输入消息，或拖入参考文件…";
   $("plExtraInput").placeholder="补充要求（可选）";
   $("newTask").title="新建任务 (Ctrl + N)";
 
@@ -122,7 +127,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   $("plPromptInput").addEventListener("input",autoResizePrompt);
 
   // ---------------- 本机存储（默认纯净浅色白底，支持深色切换） ----------------
-  let data={version:1,groups:[],items:{},collapsed:{},prefs:{colorScheme:"light",fontSize:"15",fontFamily:"yahei",customFont:"",density:"normal",autoInspect:false}};
+  let data={version:1,groups:[],items:{},collapsed:{},prefs:{colorScheme:"light",fontSize:"15",fontFamily:"system",customFont:"",density:"normal",autoInspect:false}};
   let volatile=false, current="", logs=[], cursor=0, busy=false, needActionOnly=false;
   let taskScroll=0,historyScroll=0;
   function rememberTaskView(){
@@ -137,12 +142,13 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     if(parsed && Array.isArray(parsed.groups) && parsed.items){
       data=Object.assign(data,parsed);
       data.collapsed=parsed.collapsed||{};
-      data.prefs=Object.assign({colorScheme:"light",fontSize:"15",fontFamily:"yahei",customFont:"",density:"normal",autoInspect:false},parsed.prefs||{});
+      data.prefs=Object.assign({colorScheme:"light",fontSize:"15",fontFamily:"system",customFont:"",density:"normal",autoInspect:false},parsed.prefs||{});
       if(data.prefs.colorScheme==="warm")data.prefs.colorScheme="light";
     }
   }catch{volatile=true;}
 
   const FONT_PRESETS={
+    system:'system-ui, "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", sans-serif',
     yahei:'"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif',
     simhei:'"SimHei", "Microsoft YaHei UI", sans-serif',
     songti:'"SimSun", "Noto Serif SC", serif',
@@ -158,7 +164,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const custom=(p.customFont||"").trim();
     const stack=p.fontFamily==="custom"&&custom
       ? `"${custom.replace(/"/g,"")}", "Microsoft YaHei UI", sans-serif`
-      : (FONT_PRESETS[p.fontFamily]||FONT_PRESETS.yahei);
+      : (FONT_PRESETS[p.fontFamily]||FONT_PRESETS.system);
     document.documentElement.style.setProperty("--font-sans",stack);
     document.documentElement.dataset.density=p.density==="compact"?"compact":"normal";
   }
@@ -295,6 +301,9 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   function saveCurrentDraft(){
     const p=$("plPromptInput"),x=$("plExtraInput"),f=$("fileRows");
     drafts.set(draftKey,[p.value,x.value,[...f.children]]);
+  }
+  function draftFor(id){
+    switchDraft(id?"thread:"+id:project.value);
   }
   function switchDraft(nextKey){
     const target=nextKey!==undefined?nextKey:project.value;
@@ -446,9 +455,14 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     return Math.floor(sec/3600)+"小时前";
   }
 
+  let extOtherOpen=false, extOldOpen=false;
   function renderMonitorPane(){
     const pane=$("monitor");
     if(!pane)return;
+    const prevOther=pane.querySelector("details.other-sessions");
+    if(prevOther)extOtherOpen=prevOther.open;
+    const prevOld=pane.querySelector("details.mon-old-fold");
+    if(prevOld)extOldOpen=prevOld.open;
 
     // 外部会话详情实时时间线视图
     if(selectedExtId){
@@ -469,15 +483,34 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
           <span class="mon-client-tag">${esc(s?.client||"外部")}</span>
           <span class="mon-dot tone-${tone}" style="margin:0"></span>
           <small>${s?.status==="running"?"实时执行中":"空闲"}</small>
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" id="extReviewBtn" style="margin-left:auto">换模型检查</button>
         </div>
         <div class="ext-detail-title">${esc(s?.title||selectedExtId)}</div>
         <div class="ext-ev-list" id="extEvList">${evHtml}</div>
       </div>`;
       const back=$("extBackBtn");
       if(back)back.onclick=()=>{selectedExtId="";extDetail=null;renderMonitorPane();refreshExternalSessions();};
+      const revBtn=$("extReviewBtn");
+      if(revBtn)revBtn.onclick=()=>triggerExternalReview(selectedExtId);
       const listEl=$("extEvList");
       if(listEl)listEl.scrollTop=listEl.scrollHeight;
       return;
+    }
+
+    async function triggerExternalReview(sid){
+      if(!sid)return;
+      try{
+        const prev=await apiFetch(`/api/system/external-sessions/${encodeURIComponent(sid)}/review-preview`);
+        const recName=prev?.recommended_agent?.display_name;
+        const promptMsg=recName?`确认用 ${recName} 检查？`:"确认用另一个模型检查？";
+        if(!window.confirm(promptMsg))return;
+        const res=await apiFetch(`/api/system/external-sessions/${encodeURIComponent(sid)}/review`,{
+          method:"POST",
+          body:JSON.stringify({confirmed:true,agent_id:prev?.recommended_agent?.agent_id||null}),
+        });
+        showToast("已开始检查","success",2200);
+        if(res?.task_id){selectedExtId="";extDetail=null;openHistoryTask(res.task_id);}
+      }catch(err){showToast(err?.message||"发起检查失败","error",3000);}
     }
 
     const all=state.historyTasks||[];
@@ -504,9 +537,9 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     let extHtml="";
     if(activeExt.length || oldExt.length){
       extHtml=`<div class="mon-section">
-        <div class="mon-title">官方客户端实时监视 <span>${activeExt.length} 活跃</span></div>
-        ${activeExt.length?activeExt.map(renderExtRow).join(""):'<div class="scan-empty" style="padding:6px 4px">当前无活跃官方会话</div>'}
-        ${oldExt.length?`<details class="mon-old-fold"><summary>更早的历史会话 (${oldExt.length}) ›</summary><div class="mon-old-list">${oldExt.map(renderExtRow).join("")}</div></details>`:""}
+        <div class="mon-title">其他客户端实时监视 <span>${activeExt.length} 活跃</span></div>
+        ${activeExt.length?activeExt.map(renderExtRow).join(""):'<div class="scan-empty" style="padding:6px 4px">当前无活跃外部会话</div>'}
+        ${oldExt.length?`<details class="mon-old-fold"${extOldOpen?" open":""}><summary>更早的历史会话 (${oldExt.length}) ›</summary><div class="mon-old-list">${oldExt.map(renderExtRow).join("")}</div></details>`:""}
       </div>`;
     }
 
@@ -514,7 +547,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       if(!list.length)return "";
       const rows=list.map(t=>{
         const name=meta(t.task_id).alias||t.original_prompt||"未命名任务";
-        const stepInfo=(t.steps&&t.step)?`第 ${t.step}/${t.steps.length} 步 · ${t.steps[t.step-1]||""}`:(CM?CM.mapStatus(t.status):t.status);
+        const stepInfo=(t.steps&&t.step)?`第 ${t.step}/${t.steps.length} 步 · ${t.steps[t.step-1]||""} · ${t.steps[t.step-1]||""}`:(CM?CM.mapStatus(t.status):t.status);
         const task=t.task_id===state.activeTaskId?state.activeTaskData:null;
         const step=task?.envelope?.workflow_snapshot?.[Number(t.step)-1];
         const assigned=state.allAgents.find(a=>a.agent_id===(step?.bound_agent_id||t.agent_id));
@@ -532,13 +565,139 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       return `<div class="mon-section"><div class="mon-title">${esc(title)} <span>${list.length}</span></div>${rows}</div>`;
     };
 
+    const summaryBar=`<div class="mon-title" style="padding:2px 2px 8px;border-bottom:1px solid rgba(128,128,128,.14);margin-bottom:8px;align-items:center">
+      <span>运行 ${running.length} · 待审批 ${waiting.length} · 外部 ${activeExt.length}</span>
+      <button type="button" class="btn-neo btn-neo-soft btn-xs" id="openSwarmBoardBtn">横屏总览 ⤢</button>
+    </div>`;
+
     const html=[
-      renderGroup("正在运行",running,"run")||'<div class="scan-empty">暂无运行中的任务</div>',
+      summaryBar,
+      renderGroup("运行中",running,"run")||'<div class="scan-empty">暂无运行中的任务</div>',
       renderGroup("待审批",waiting,"warn"),
-      extHtml?'<details class="other-sessions"><summary>其他客户端会话</summary>'+extHtml+'</details>':"",
+      extHtml,
     ].filter(Boolean).join("");
 
     pane.innerHTML=html||'<div class="scan-empty">当前没有可监视的任务。</div>';
+    const oldFold=pane.querySelector("details.mon-old-fold");
+    if(oldFold)oldFold.addEventListener("toggle",()=>{extOldOpen=oldFold.open;});
+    const openBoardBtn=$("openSwarmBoardBtn");
+    if(openBoardBtn)openBoardBtn.onclick=()=>openSwarmBoard();
+    if(swarmBoardOpen)renderSwarmBoard();
+  }
+
+  let swarmBoardOpen=false;
+  function ensureSwarmBoardEl(){
+    let el=$("swarmBoardOverlay");
+    if(el)return el;
+    el=document.createElement("section");
+    el.id="swarmBoardOverlay";
+    el.className="swarm-board";
+    el.hidden=true;
+    el.innerHTML=`<div class="swarm-board-head">
+      <button type="button" class="btn-neo btn-neo-soft btn-xs" id="swarmBoardCloseBtn">← 返回</button>
+      <h3>并行总览</h3>
+      <span class="swarm-board-stats" id="swarmBoardStats"></span>
+      <button type="button" class="btn-neo btn-neo-soft btn-xs" id="swarmBoardRefreshBtn" style="margin-left:auto">刷新</button>
+    </div>
+    <div class="swarm-board-grid" id="swarmBoardGrid"></div>`;
+    document.body.appendChild(el);
+    $("swarmBoardCloseBtn").onclick=()=>closeSwarmBoard();
+    $("swarmBoardRefreshBtn").onclick=()=>{refreshExternalSessions();renderSwarmBoard();};
+    el.addEventListener("click",(e)=>{
+      const openTid=e.target.closest("[data-sb-open]")?.dataset.sbOpen;
+      if(openTid){
+        closeSwarmBoard();
+        openHistoryTask(openTid);
+        return;
+      }
+      const extSid=e.target.closest("[data-sb-ext]")?.dataset.sbExt;
+      if(extSid){
+        closeSwarmBoard();
+        body.classList.add("inspectOpen");
+        document.querySelector('#inspector [data-pane="monitor"]')?.click();
+        selectedExtId=extSid;
+        extDetail=null;
+        renderMonitorPane();
+        loadExternalDetail(extSid);
+        return;
+      }
+      const revSid=e.target.closest("[data-sb-rev]")?.dataset.sbRev;
+      if(revSid){
+        closeSwarmBoard();
+        triggerExternalReview(revSid);
+      }
+    });
+    document.addEventListener("keydown",(e)=>{if(e.key==="Escape" && swarmBoardOpen)closeSwarmBoard();});
+    return el;
+  }
+
+  function openSwarmBoard(){
+    swarmBoardOpen=true;
+    const el=ensureSwarmBoardEl();
+    el.hidden=false;
+    renderSwarmBoard();
+    refreshExternalSessions();
+  }
+
+  function closeSwarmBoard(){
+    swarmBoardOpen=false;
+    const el=$("swarmBoardOverlay");
+    if(el)el.hidden=true;
+  }
+
+  function renderSwarmBoard(){
+    const el=$("swarmBoardOverlay");
+    const grid=$("swarmBoardGrid");
+    const stats=$("swarmBoardStats");
+    if(!el || !grid || el.hidden)return;
+    const all=state.historyTasks||[];
+    const liveTasks=all.filter(t=>["running","queued","paused","waiting_approval"].includes(t.status));
+    const recentTasks=liveTasks.length?liveTasks:all.slice(0,6);
+    const activeExt=extSessions.filter(s=>s.status==="running" || (s.age_sec||0)<3600);
+    if(stats)stats.textContent=`任务 ${recentTasks.length} · 外部活跃 ${activeExt.length}`;
+
+    const taskCards=recentTasks.map(t=>{
+      const name=meta(t.task_id).alias||t.original_prompt||"未命名任务";
+      const tone=t.status==="failed"?"err":t.status==="waiting_approval"?"warn":(["running","queued"].includes(t.status)?"run":"ok");
+      const statusTxt=CM?CM.mapStatus(t.status):t.status;
+      const stepInfo=(t.steps&&t.step)?`第 ${t.step}/${t.steps.length} 步 · ${t.steps[t.step-1]||""}`:statusTxt;
+      return `<article class="swarm-card">
+        <div class="swarm-card-top">
+          <span class="mon-dot tone-${tone}" style="margin:0"></span>
+          <span class="swarm-card-title" title="${esc(name)}">${esc(name)}</span>
+          <span class="mon-client-tag">${esc(statusTxt)}</span>
+        </div>
+
+        <div class="swarm-card-foot">
+          <span>${esc(stepInfo)}</span>
+          <div class="swarm-card-actions">
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" data-sb-open="${esc(t.task_id)}">进入</button>
+          </div>
+        </div>
+      </article>`;
+    });
+
+    const extCards=activeExt.map(s=>{
+      const tone=s.status==="running"?"run":"ok";
+      return `<article class="swarm-card">
+        <div class="swarm-card-top">
+          <span class="mon-dot tone-${tone}" style="margin:0"></span>
+          <span class="swarm-card-title" title="${esc(s.title)}">${esc(s.title)}</span>
+          <span class="mon-client-tag">${esc(s.client||"外部")}</span>
+        </div>
+        <div class="swarm-card-body">${esc(s.step_summary||"")}</div>
+        <div class="swarm-card-foot">
+          <span>${esc(formatAge(s.age_sec||0))}</span>
+          <div class="swarm-card-actions">
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" data-sb-ext="${esc(s.session_id)}">详情</button>
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" data-sb-rev="${esc(s.session_id)}">换模型检查</button>
+          </div>
+        </div>
+      </article>`;
+    });
+
+    const cards=[...taskCards,...extCards];
+    grid.innerHTML=cards.length?cards.join(""):'<div class="scan-empty">暂无并行任务或外部活跃会话</div>';
   }
   refreshExternalSessions();
 
@@ -575,7 +734,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   function ensureDefaultDirectModel(){
     if(userPickedMode)return;
     const active=(state.allAgents||[]).filter(a=>a.status!=="disabled" && a.enabled!==false &&
-      a.adapter_type!=="official_api" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"));
+      a.adapter_type!=="official_api" && a.login_state!=="required" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"));
     if(!active.length)return;
     // 优先选已验证可用的本机非 GPT 模型作为默认直出模型
     const pref=active.find(a=>/gemini/i.test(a.display_name||"") && a.adapter_type==="cli_mcp")
@@ -601,7 +760,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     ensureDefaultDirectModel();
     const slots=(state.slots||[]).filter(s=>s.enabled!==false);
     const activeAgents=(state.allAgents||[]).filter(a=>a.status!=="disabled" && a.enabled!==false &&
-        (a.adapter_type!=="web_playwright" || (a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"))));
+        (a.adapter_type!=="web_playwright" || (a.login_state!=="required" && a.last_test_ok && a.last_test_msg?.startsWith("实测问答通过"))));
     const isWf=!state.selectedDirectAgentId;
 
     const agentOptions=activeAgents.map(a=>{
@@ -654,76 +813,6 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       pop.hidden=!open;
       $("workflowPreviewBtn").setAttribute("aria-expanded",String(open));
     };
-  }
-
-  // 底部无缝继续对话（直接原地发起，不跳转新建页；内部引用上轮成果生成新任务 ID，不改写旧记录、不带入原附件）
-  if($("deskContinueBtn")){
-    let contSending=false;
-    $("deskContinueBtn").onclick=async()=>{
-      const t=state.activeTaskData;
-      const inputEl=$("deskContinueInput");
-      const nextAsk=(inputEl?.value||"").trim();
-      if(!nextAsk){inputEl?.focus();return;}
-      if(!t || contSending || state.sending)return;
-      contSending=true;
-      $("deskContinueBtn").disabled=true;
-      if(inputEl)inputEl.readOnly=true;
-      try{
-        const refText=String(t.deliverable||t.summary||"").trim().slice(0,1500);
-        const contextNote=refText?`【承接上文成果（${(meta(t.task_id).alias||t.original_prompt||t.task_id).slice(0,50)}）】\n${refText}`:"";
-        const runBody={
-          prompt:nextAsk,
-          flow_id:"default",
-          attachments:[],
-          extra_input:contextNote,
-          permission_mode:state.permissionMode||"readonly",
-        };
-        if(state.selectedDirectAgentId)runBody.agent_id=state.selectedDirectAgentId;
-        if(state.workspaceDir)runBody.workspace_dir=state.workspaceDir;
-        const res=await apiFetch("/api/tasks/run",{
-          method:"POST",
-          body:JSON.stringify(runBody),
-        });
-        if(inputEl){inputEl.value="";inputEl.style.height="";}
-        // 继承原分组映射
-        const prevGroup=meta(t.task_id).group;
-        if(prevGroup&&prevGroup!=="none"){data.items[res.task_id]={group:prevGroup};save();}
-        state.activeTaskId=res.task_id;
-        state.activeTaskData={task_id:res.task_id,original_prompt:nextAsk,status:"queued",summary:"正在调度执行成员…"};
-        state.latestDeliverable="";
-        body.dataset.detail="view";
-        refresh();
-        renderHistoryPanels();
-        // 触发 app.js 侧拉取与轮询
-        const trigger=async()=>{
-          try{
-            const list=await apiFetch("/api/tasks?limit=80");
-            state.historyTasks=list.tasks||[];
-            renderHistoryPanels();
-            const cardBtn=document.querySelector(`[data-history-id="${CSS.escape(res.task_id)}"] [data-hist-act="view"]`);
-            if(cardBtn)cardBtn.click();
-          }catch{}
-        };
-        trigger();
-      }catch(err){
-        showToast(err.message||"发送失败，请重试","error");
-      }finally{
-        contSending=false;
-        $("deskContinueBtn").disabled=false;
-        if(inputEl)inputEl.readOnly=false;
-      }
-    };
-  }
-  if($("deskContinueInput")){
-    $("deskContinueInput").addEventListener("input",()=>{
-      const el=$("deskContinueInput");
-      el.style.height="auto";
-      el.style.height=Math.min(el.scrollHeight,140)+"px";
-    });
-    $("deskContinueInput").addEventListener("keydown",(e)=>{
-      if(e.isComposing||e.keyCode===229)return;
-      if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("deskContinueBtn").click();}
-    });
   }
 
   $("newTask").onclick=()=>{tasks();hide();closeSide();showEditor();renderHistoryPanels();};
@@ -959,12 +1048,16 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const src=data.prefs.avatars?.[id];
     if(typeof src==="string" && /^data:image\/png;base64,[a-z0-9+/=]+$/i.test(src))
       return '<img class="mr-face" alt="" src="'+src+'">';
-    const marks=[[/gemini/i,"✦","#2265d0"],[/deepseek/i,"◒","#2877bf"],[/codex/i,"⌘","#147560"],
-      [/antigravity|agy/i,"△","#803cc0"],[/claude/i,"✳","#b74d22"],[/kimi/i,"◈","#374bb3"],
-      [/豆包|doubao/i,"☁","#087ea8"],[/千问|qwen/i,"⬡","#7250c4"],[/workbuddy/i,"◉","#785225"]];
-    const [,symbol,color]=marks.find(([rx])=>rx.test(name))||[null,"◇","#566686"];
-    return `<span class="mr-face" aria-hidden="true" style="background:${color}">${symbol}</span>`;
+    const label=String(name||id||"模型");
+    const brands=[[/workbuddy|沃克巴迪/i,"workbuddy"],[/antigravity|安提格|\bagy\b/i,"antigravity"],
+      [/codex/i,"codex"],[/gemini|双子座/i,"gemini"],[/deepseek harness|\bdsh\b/i,"dsh"],
+      [/chatgpt|openai|gpt-/i,"chatgpt"],[/claude/i,"claude"],[/qwen|千问/i,"qwen"],[/deepseek|深度求索/i,"deepseek"]];
+    const brand=brands.find(([rx])=>rx.test(label))||brands.find(([rx])=>rx.test(id||""));
+    const icon=brand?brand[1]:"generic";
+    const ext=["gemini","claude","qwen","deepseek","generic"].includes(icon)?"svg":"png";
+    return '<img class="mr-face" alt="" title="'+esc(label)+'" src="/static/model-icons/'+icon+'.'+ext+'">';
   }
+
   async function changeAvatar(a){
     const input=document.createElement("input");
     input.type="file";input.accept="image/png,image/jpeg,image/webp";
@@ -1038,10 +1131,12 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
         const trailHtml=(entry.logTrail&&entry.logTrail.length>1)
           ? `<div class="tl-trail-list">${entry.logTrail.map(item=>`<div class="tl-trail-item"><span class="tl-trail-agent">${esc(item.agentName)}</span><span>${esc(CM?CM.humanizeError(item.summary):item.summary)}</span></div>`).join("")}</div>`
           : `<div class="tl-error-msg">${esc(CM?CM.humanizeError(entry.summary):entry.summary)}</div>`;
+        const needAuth=entry.errorCategory?.key==="authorization";
         bodyHtml=`<div class="tl-error-box" role="alert">
           <span class="tl-error-tag">${esc(errLabel)}</span>
           ${trailHtml}
           <div class="tl-inline-actions">
+            ${needAuth?'<button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="authorize">查看模型与执行器</button>':""}
             <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="retry">重新发起</button>
           </div>
         </div>`;
@@ -1071,54 +1166,195 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       ? `<div class="tl-feed-meta"><span class="tl-feed-icon status-running">◉</span><strong>mobirail</strong><span>· 正在调度执行成员…</span></div>`
       : "";
 
-    // 若已有成果，在对话流底部呈现精致「成果卡片」（点击右侧查看 / 存到桌面 / 打开）
-    const delivText=String(t.deliverable||"").trim();
-    const artifactCardHtml=delivText?`<div class="tl-artifact-card" data-tl-act="open-artifact" role="button" tabindex="0" title="点击在右侧栏预览完整成果">
-      <div class="tl-art-icon">📄</div>
-      <div class="tl-art-info">
-        <strong>${esc((meta(t.task_id).alias||t.original_prompt||"任务成果").slice(0,48))}</strong>
-        <small>${esc(delivText.replace(/[#*`>\n]+/g," ").trim().slice(0,72))}</small>
-      </div>
-      <div class="tl-art-btns">
-        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="save-desktop">存到桌面</button>
-        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="open-pc">打开</button>
-      </div>
-    </div>`:"";
+    // Swarm 并行反馈与失败单路补跑（融入现有反馈流样式）
+    const botReps=Array.isArray(t.bot_reports)?t.bot_reports:[];
+    let swarmHtml="";
+    if(botReps.length){
+      const doneCnt=botReps.filter(r=>["completed","success","succeeded"].includes(r.status)).length;
+      const failedItems=botReps.map((r,i)=>({member:r.member||`worker-${i+1}`,duty:r.duty||`分支 ${i+1}`,status:r.status})).filter(r=>r.status==="failed");
+      const failedHtml=failedItems.map(f=>`<div class="tl-running-note" style="margin-top:6px">
+        <span>${esc(f.duty)}：此路失败，其余已保存</span>
+        <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="retry-branch" data-member="${esc(f.member)}">仅重试该成员</button>
+      </div>`).join("");
+      swarmHtml=`<div class="tl-feed-item"><div class="tl-feed-meta"><strong>并行进度（${doneCnt}/${botReps.length}）</strong></div>${failedHtml}</div>`;
+    }
 
-    box.innerHTML=`${userHtml}<div class="tl-assistant-stream">${feedHtml}${pendingNote}${artifactCardHtml}</div>`;
+    // 草稿文件改动反馈（仅在有沙箱改动时按需呈现）
+    const sbCardHtml=`<div id="deskSandboxSlot" data-task-id="${esc(t.task_id||"")}"></div>`;
+    // 失败诊断定点规则补丁（仅在有验收通过待批准或已应用补丁时按需呈现）
+    const diagCardHtml=`<div id="deskDiagSlot" data-task-id="${esc(t.task_id||"")}"></div>`;
+
+    const artifactCardHtml=t.deliverable?fileActions(t.task_id,t.envelope?.turn_no||1,t.original_prompt):"";
+    box.dataset.taskId=t.task_id;
+    box.innerHTML=`${userHtml}<div class="tl-assistant-stream">${feedHtml}${swarmHtml}${pendingNote}${diagCardHtml}${sbCardHtml}${artifactCardHtml}</div>`;
     enhanceCodeBlocks(box);
+    if(t.task_id){refreshSandboxCard(t.task_id);refreshDiagCard(t.task_id);}
   }
 
-  async function openDeliverableOnPc(tid){
-    if(!tid)return;
+  let diagEpoch=0;
+  async function refreshDiagCard(tid){
+    const slot=$("deskDiagSlot");
+    if(!slot || slot.dataset.taskId!==tid)return;
     try{
-      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/open-deliverable`,{method:"POST"});
-      showToast(`已打开 ${res.name||"成果文档"}`,"success",2400);
-    }catch(err){showToast(err.message||"打开失败","error");}
+      const gen=++diagEpoch;
+      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/rule-patches`);
+      if(gen!==diagEpoch||!slot.isConnected||state.activeTaskId!==tid)return;
+      const items=(res?.patches||[]).filter(p=>p.status==="verified_pending_approval" || p.status==="approved");
+      if(!items.length){slot.innerHTML="";return;}
+      const modNames={prompt:"提示词",plan:"任务计划",tool_call:"工具操作",memory:"交接记忆",context:"上下文"};
+      slot.innerHTML=items.map(p=>{
+        const mod=modNames[p.target_module]||p.target_module;
+        const done=p.status==="approved";
+        return `<div class="tl-artifact-card" style="cursor:default">
+          <div class="tl-art-info">
+            <strong>${done?"已更新":"已修好"}「${esc(p.role_name||"该岗位")}」${esc(mod)}规则（第 ${p.attempt}/3 次通过）</strong>
+            <small>${esc(p.rule_patch)}</small>
+          </div>
+          <div class="tl-art-btns">
+            ${done?'<span class="mon-client-tag">已应用</span>':`<button type="button" class="btn-neo btn-neo-primary btn-xs" data-tl-act="diag-approve" data-patch-id="${esc(p.patch_id)}">应用到该岗位</button>
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="diag-reject" data-patch-id="${esc(p.patch_id)}">忽略</button>`}
+          </div>
+        </div>`;
+      }).join("");
+    }catch(_){}
   }
-  async function saveDeliverableDesktop(tid){
-    if(!tid)return;
+
+  let sandboxEpoch=0;
+  const pendingWrites=new Set();
+  async function refreshSandboxCard(tid){
+    const slot=$("deskSandboxSlot");
+    if(!slot || slot.dataset.taskId!==tid)return;
     try{
-      const res=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/save-desktop`,{method:"POST"});
-      showToast(`已保存到桌面：${res.name}`,"success",2800);
-    }catch(err){showToast(err.message||"保存失败","error");}
+      const generation=++sandboxEpoch;
+      const rep=await apiFetch(`/api/tasks/${encodeURIComponent(tid)}/sandbox`);
+      if(generation!==sandboxEpoch||!slot.isConnected||state.activeTaskId!==tid)return;
+      if(!slot || slot.dataset.taskId!==tid)return;
+      const files=rep?.unique_changed_files||[];
+      if(!rep || !rep.sandbox_count){slot.innerHTML="";return;}
+      if(!files.length&&!rep.has_conflicts){
+        slot.innerHTML=live.has(state.activeTaskData?.status)?"":'<div class="tl-running-note">没有文件改动 <button type="button" class="btn-neo btn-neo-soft" data-tl-act="sb-discard">清理空草稿</button></div>';
+        return;
+      }
+      if(rep.has_conflicts||Object.keys(rep.out_of_bounds||{}).length){
+        const n=Object.keys(rep.overlap_files||{}).length;
+        slot.innerHTML=`<div class="tl-error-box"><div class="tl-running-note">
+          <span>${n} 处冲突或存在范围外改动，未写入原文件</span>
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="sb-preview">查看</button><button type="button" class="btn-neo btn-neo-danger" data-tl-act="sb-discard">放弃草稿</button>
+        </div><pre id="deskSandboxDiff" class="tl-output-md" hidden></pre></div>`;
+      }else{
+        slot.innerHTML=`<div class="tl-artifact-card" style="cursor:default">
+          <div class="tl-art-info"><strong>草稿已改 ${files.length} 个文件</strong><small>${esc(files.slice(0,4).join(" · "))}</small></div>
+          <div class="tl-art-btns">
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="sb-preview">预览</button>
+            <button type="button" class="btn-neo btn-neo-primary btn-xs" data-tl-act="sb-merge">写入原文件夹</button>
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" data-tl-act="sb-discard">丢弃</button>
+          </div>
+        </div><pre id="deskSandboxDiff" class="tl-output-md" hidden></pre>`;
+      }
+      if(live.has(state.activeTaskData?.status))slot.querySelectorAll('[data-tl-act="sb-discard"],[data-tl-act="sb-merge"]').forEach(b=>b.remove());
+      const pre=slot.querySelector("pre");
+      if(pre)pre.textContent=(rep.branches||[]).map(b=>b.patch||"").filter(Boolean).join("\n\n")||files.join("\n");
+    }catch(err){if(slot.isConnected)slot.textContent="暂时无法读取文件改动";}
   }
+
+  let threadKey="", past=[];
+  function fileActions(tid,number,prompt){
+    const title=String(prompt||"任务成果").replace(/[\\/:*?"<>|\r\n\t]+/g," ").trim().slice(0,34)||"任务成果";
+    return '<div class="file-line" data-tid="'+esc(tid)+'" data-turn="'+number+'">'+
+      '<button class="file-link" type="button" data-file-act="open" title="打开成果文件"><span aria-hidden="true">MD</span>'+esc(title)+'.md</button>'+
+      '<details class="file-options"><summary class="file-more" aria-label="更多文件操作" title="更多文件操作">•••</summary>'+
+      '<div><button type="button" data-file-act="copy">复制成果</button><button type="button" data-file-act="export">导出 Markdown</button>'+
+      '<button type="button" data-file-act="save">存到桌面</button></div></details></div>';
+  }
+  function renderPrevious(t){
+    const el=$("previousTurns");
+    const number=t?.envelope?.turn_no||1;
+    const key=t?t.task_id+":"+number:"";
+    if(key===threadKey)return;
+    threadKey=key;past=[];el.replaceChildren();
+    if(number<=1)return;
+    apiFetch("/api/tasks/"+encodeURIComponent(t.task_id)+"/turns").then(res=>{
+      if(threadKey!==key)return;
+      past=res.turns||[];
+      el.innerHTML=past.map(r=>'<article class="tl-msg tl-msg-user"><div class="tl-bubble"><div class="tl-prompt">'+esc(r.prompt)+'</div></div></article>'+
+        '<div class="prior-answer">'+renderSimpleMarkdown(r.deliverable||r.summary||"")+'</div>'+
+        (r.deliverable?fileActions(t.task_id,r.turn_no,r.prompt):"")).join("");
+      if(!el.matches(":focus-within"))$("deskThreadTimeline").scrollIntoView({block:"start"});
+    }).catch(()=>{if(threadKey===key){threadKey="";el.textContent="暂时无法读取之前的对话";}});
+  }
+  document.addEventListener("contextmenu",e=>{
+    const row=e.target.closest(".file-line");
+    if(row){e.preventDefault();row.querySelector("details").open=true;}
+  });
+  document.addEventListener("keydown",e=>{
+    if(e.key==="Escape")document.querySelectorAll(".file-options[open]").forEach(d=>d.open=false);
+  });
+  document.addEventListener("click",async e=>{
+    document.querySelectorAll(".file-options[open]").forEach(d=>{if(!d.contains(e.target))d.open=false;});
+    const btn=e.target.closest("[data-file-act]");
+    if(!btn || btn.disabled)return;
+    const row=btn.closest(".file-line"),tid=row.dataset.tid,n=Number(row.dataset.turn);
+    const t=state.activeTaskData;
+    if(!t||tid!==t.task_id)return;
+    const item=n===(t.envelope?.turn_no||1)?t:past.find(r=>r.turn_no===n);
+    if(!item?.deliverable)return;
+    row.querySelector("details").open=false;
+    const act=btn.dataset.fileAct;
+    btn.disabled=true;
+    try{
+      if(act==="copy"){await navigator.clipboard.writeText(item.deliverable);showToast("成果已复制","success");return;}
+      if(act==="export"){
+        const a=document.createElement("a");
+        a.href=URL.createObjectURL(new Blob([item.deliverable],{type:"text/markdown;charset=utf-8"}));
+        a.download=row.querySelector(".file-link").lastChild.textContent;
+        a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);return;
+      }
+      const endpoint=act==="open"?"open-deliverable":"save-desktop";
+      const res=await apiFetch("/api/tasks/"+encodeURIComponent(tid)+"/"+endpoint+"?turn="+n,{method:"POST"});
+      showToast((act==="open"?"已打开 ":"已保存到桌面 ")+res.name,"success");
+    }catch(err){showToast(err.message||"文件操作失败","error");}
+    finally{btn.disabled=false;}
+  });
 
   $("deskThreadTimeline")?.addEventListener("click",(e)=>{
     const act=e.target.closest("[data-tl-act]")?.dataset.tlAct;
-    if(!act)return;
+    const tid=e.currentTarget.dataset.taskId;
+    if(!act||!tid||tid!==state.activeTaskId||body.dataset.detail!=="view")return;
     if(act==="approve")$("plApproveBtn")?.click();
     else if(act==="rollback")$("plRollbackBtn")?.click();
     else if(act==="stop")$("plStopBtn")?.click();
+    else if(act==="authorize")document.querySelector('button[data-page="agents"]').click();
     else if(act==="retry")$("plRetryBtn")?.click();
-    else if(act==="open-artifact"){
-      closeSide();
-      body.classList.add("inspectOpen");
-      document.querySelector('#inspector [data-pane="outputs"]')?.click();
-    }else if(act==="open-pc"){
-      e.stopPropagation();openDeliverableOnPc(current);
-    }else if(act==="save-desktop"){
-      e.stopPropagation();saveDeliverableDesktop(current);
+    else if(act==="sb-preview"){
+      const pre=$("deskSandboxDiff");
+      if(pre)pre.hidden=!pre.hidden;
+    }else if(["diag-approve","diag-reject"].includes(act)){
+      e.stopPropagation();
+      const btn=e.target.closest("[data-tl-act]");
+      const pid=btn?.dataset.patchId;
+      if(!tid||!pid||btn.disabled)return;
+      const op=act==="diag-approve"?"approve":"reject";
+      btn.disabled=true;
+      apiFetch(`/api/tasks/${encodeURIComponent(tid)}/rule-patches/${encodeURIComponent(pid)}/${op}`,{method:"POST"})
+        .then(()=>{showToast(op==="approve"?"已应用到该岗位":"已忽略并回退",op==="approve"?"success":"info",2200);refreshDiagCard(tid);})
+        .catch(err=>{showToast(err?.message||"操作失败","error",2600);btn.disabled=false;});
+    }else if(["retry-branch","sb-merge","sb-discard"].includes(act)){
+      const btn=e.target.closest("[data-tl-act]");
+      const retry=act==="retry-branch",merge=act==="sb-merge";
+      if(pendingWrites.has(tid)||btn.disabled)return;
+      if(retry&&!btn.dataset.member)return;
+      if(merge&&$("deskSandboxDiff")?.hidden){$("deskSandboxDiff").hidden=false;showToast("请先核对改动，再点写入","info");return;}
+      if(!retry&&!confirm(merge?"确认将预览中的改动写入原文件夹？":"放弃本次草稿改动？此操作无法撤销。"))return;
+      const route=retry?"branches/"+encodeURIComponent(btn.dataset.member)+"/retry":"sandbox/"+(merge?"merge":"discard");
+      pendingWrites.add(tid);btn.disabled=true;
+      apiFetch("/api/tasks/"+encodeURIComponent(tid)+"/"+route,{method:"POST"})
+        .then(async res=>{
+          if(res?.ok===false)throw Error(res.message||"操作未完成");
+          if(state.activeTaskId!==tid)return;
+          showToast(retry?"该成员已重试":merge?"已写入原文件夹":"已放弃改动","success");
+          if(retry)await openHistoryTask(tid);else refreshSandboxCard(tid);
+        }).catch(err=>showToast(err.message,"error"))
+        .finally(()=>{pendingWrites.delete(tid);btn.disabled=false;});
     }
   });
 
@@ -1158,7 +1394,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
           <div class="sc-row-info"><strong>界面字体</strong><span>选择预设字体，或选「自定义」填写本机任意字体名</span></div>
           <div class="sc-row-ctrl" style="flex-wrap:wrap;justify-content:flex-end">
             <select id="prefFontFamily" class="neu-input neu-input-sm sc-select">
-              <option value="yahei">微软雅黑（默认）</option>
+              <option value="system">系统界面字体（默认）</option><option value="yahei">微软雅黑</option>
               <option value="simhei">黑体（SimHei）</option>
               <option value="songti">宋体（SimSun）</option>
               <option value="kaiti">楷体（KaiTi）</option>
@@ -1189,6 +1425,17 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
         </div>
       </section>
 
+      <section class="sc-panel" data-sc-panel="plugins" hidden>
+        <h4 class="sc-group-title">插件</h4>
+        <div class="sc-row" data-search="插件 扫描 扩展 plugin">
+          <div class="sc-row-info"><strong>插件列表</strong></div>
+          <div class="sc-row-ctrl">
+            <button type="button" class="btn-neo btn-neo-soft btn-xs" id="scanPluginsBtn">扫描本机</button>
+          </div>
+        </div>
+        <div id="settingsPluginsList" class="sc-project-list"></div>
+      </section>
+
       <section class="sc-panel" data-sc-panel="projects" hidden>
         <h4 class="sc-group-title">本机项目分组</h4>
         <div class="sc-row" data-search="项目 分组 新建">
@@ -1214,7 +1461,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     `;
 
     $("prefColorScheme").value=data.prefs.colorScheme||"light";
-    $("prefFontFamily").value=data.prefs.fontFamily||"yahei";
+    $("prefFontFamily").value=data.prefs.fontFamily||"system";
     $("prefCustomFont").value=data.prefs.customFont||"";
     $("prefCustomFont").hidden=data.prefs.fontFamily!=="custom";
     const curSz=Math.min(22,Math.max(12,Number(data.prefs.fontSize)||15));
@@ -1246,6 +1493,54 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       showToast("已清空本机分组","info");
     };
     renderSettingsProjectsList();
+    const scanBtn=$("scanPluginsBtn");
+    if(scanBtn)scanBtn.onclick=async()=>{
+      scanBtn.disabled=true;
+      try{
+        const res=await apiFetch("/api/mcp/discover");
+        const cands=res?.candidates||[];
+        if(!cands.length){showToast("未发现新的本机插件","info",2200);return;}
+        let added=0,failed=0;
+        for(const c of cands){
+          if(!confirm("导入只读工具「"+c.name+"」？\n来源："+(c.transport||"本机")+"。取消将跳过此项。"))continue;
+          try{
+            await apiFetch("/api/mcp/servers",{method:"POST",body:JSON.stringify({
+              name:c.name,transport:c.transport,command:c.command||"",args:c.args||[],url:c.url||"",access_level:"readonly",source:"discovered"
+            })});
+            added++;
+          }catch(_){failed++;}
+        }
+        if(failed)showToast(String(failed)+" 个插件未导入","error");
+        showToast(`已导入 ${added} 个插件`,"success",2400);
+        renderSettingsPluginsList();
+      }catch(err){showToast(err?.message||"扫描失败","error",2600);}
+      finally{scanBtn.disabled=false;}
+    };
+  }
+
+  async function renderSettingsPluginsList(){
+    const list=$("settingsPluginsList");
+    if(!list)return;
+    try{
+      const res=await apiFetch("/api/mcp/servers");
+      const items=res?.servers||[];
+      if(!items.length){list.innerHTML='<div class="sc-empty">暂无插件，可点击「扫描本机」发现。</div>';return;}
+      list.innerHTML=items.map(s=>`<div class="sc-row">
+        <div class="sc-row-info"><strong>${esc(s.name)}</strong><span>${s.enabled?"已启用":"已停用"}</span></div>
+        <div class="sc-row-ctrl">
+          <button type="button" class="btn-neo btn-neo-soft btn-xs" data-plug-toggle="${esc(s.server_id)}" data-plug-next="${s.enabled?"0":"1"}">${s.enabled?"停用":"启用"}</button>
+        </div>
+      </div>`).join("");
+      list.querySelectorAll("[data-plug-toggle]").forEach(btn=>{
+        btn.onclick=async()=>{
+          const sid=btn.dataset.plugToggle, next=btn.dataset.plugNext==="1";
+          try{
+            await apiFetch(`/api/mcp/servers/${encodeURIComponent(sid)}/toggle?enabled=${next}`,{method:"PATCH"});
+            renderSettingsPluginsList();
+          }catch(err){showToast(err?.message||"切换失败","error",2600);}
+        };
+      });
+    }catch(_){list.innerHTML='<div class="sc-empty">插件列表暂不可用</div>';}
   }
 
   function renderSettingsProjectsList(){
@@ -1290,10 +1585,14 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     }
     if($("phoneIssue"))$("phoneIssue").hidden=cat!=="mobile";
     if(cat==="projects")renderSettingsProjectsList();
+    if(cat==="plugins")renderSettingsPluginsList();
   }
 
   if(settingsNav){
-    for(const b of settingsNav.children)b.onclick=()=>selectSettingsCategory(b.dataset.sc);
+    for(const b of settingsNav.children)b.onclick=()=>{
+      if(b.dataset.sc==="agents")document.querySelector('button[data-page="agents"]').click();
+      else selectSettingsCategory(b.dataset.sc);
+    };
   }
   $("settingTabs")?.addEventListener("click",(e)=>{
     const btn=e.target.closest("[data-tab]");
@@ -1339,16 +1638,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     };
   }
 
-  let observedLive="";
   function syncSidebar(){
-    const activeIds=(state.historyTasks||[]).filter(t=>["running","queued"].includes(t.status)).map(t=>t.task_id).sort().join("|");
-    if(body.dataset.page==="tasks" && activeIds!==observedLive){
-      observedLive=activeIds;
-      if(activeIds && innerWidth>=1280 && !body.classList.contains("inspectOpen")){
-        body.classList.add("inspectOpen");
-        document.querySelector('#inspector [data-pane="monitor"]').click();
-      }
-    }
     const needCnt=(state.historyTasks||[]).filter(x=>x.status==="waiting_approval"||x.status==="failed").length;
     text("needActionBadge",String(needCnt));
     if($("needActionBtn"))$("needActionBtn").classList.toggle("has-items",needCnt>0);
@@ -1366,7 +1656,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
 
     syncSidebar();
 
-    const title=t?(m.alias||t.original_prompt||"任务详情").slice(0,80):"新任务";
+    const title=t?(m.alias||t.envelope?.thread_title||t.original_prompt||"任务详情").slice(0,80):"新任务";
     const folder=t?data.groups.find(g=>g.id===m.group):group();
     text("deskTitle",names[page]??[folder?.name,title].filter(Boolean).join(" / "));
     $("taskMode").setAttribute("aria-pressed",String(page==="tasks"));
@@ -1375,8 +1665,13 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     $("inspect").hidden=page!=="tasks";
     if(page!=="tasks")hide();
 
+    if(id && id!==current && t.envelope?.workflow_snapshot?.length){
+      const first=t.envelope.workflow_snapshot[0];
+      state.selectedDirectAgentId=first.slot_id==="slot_direct_1"?first.bound_agent_id:null;
+      userPickedMode=true;
+    }
     const slots=(t?.envelope?.workflow_snapshot||state.slots||[]).filter(s=>s.enabled!==false);
-    text("planHint","");
+    text("planHint","随时发任务，随时看结果");
     text("workflowPreviewBtn",getModeLabel((state.slots||[]).filter(s=>s.enabled!==false)));
     text("plManageStepsBtn","模型工作流安排"+(slots.length?" · "+slots.length:""));
 
@@ -1384,8 +1679,8 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
     const hasDeliverable=Boolean(view && t && (t.deliverable || (String(t.status).toLowerCase()==="completed" && t.summary)));
     if(delivPod)delivPod.classList.toggle("desk-has-deliverable",hasDeliverable);
 
-    const contBar=$("deskContinueBar");
-    if(contBar)contBar.hidden=!(view && t);
+    draftFor(id);
+    renderPrevious(t);
 
     const changed=id!==current;
     if(changed){
@@ -1409,14 +1704,8 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
         const mainArt=document.createElement("article");mainArt.className="output-step-card output-final-card";
         const head=document.createElement("div");head.className="output-step-head";
         const h=document.createElement("h3");h.textContent="最终成果";
-        const btns=document.createElement("div");btns.style.display="flex";btns.style.gap="6px";btns.style.flexWrap="wrap";
-        const deskBtn=document.createElement("button");deskBtn.type="button";deskBtn.className="btn-neo btn-neo-soft btn-xs";deskBtn.textContent="存到桌面";
-        deskBtn.onclick=()=>saveDeliverableDesktop(id);
-        const openBtn=document.createElement("button");openBtn.type="button";openBtn.className="btn-neo btn-neo-soft btn-xs";openBtn.textContent="打开";
-        openBtn.onclick=()=>openDeliverableOnPc(id);
-        const cpBtn=document.createElement("button");cpBtn.type="button";cpBtn.className="btn-neo btn-neo-soft btn-xs";cpBtn.textContent="复制";
-        cpBtn.onclick=async()=>{try{await navigator.clipboard.writeText(t.deliverable);showToast("已复制","success",1600);}catch{}};
-        btns.append(deskBtn,openBtn,cpBtn);head.append(h,btns);
+        head.append(h);
+        head.insertAdjacentHTML("beforeend",fileActions(id,t.envelope?.turn_no||1,t.original_prompt));
         const bodyDiv=document.createElement("div");bodyDiv.innerHTML=renderSimpleMarkdown(t.deliverable);
         enhanceCodeBlocks(bodyDiv);mainArt.append(head,bodyDiv);cards.push(mainArt);
       }
@@ -1495,6 +1784,7 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
   }
   options();health();setInterval(health,15000);refresh();
 
+  installTitlebar({$,state,apiFetch,showToast,live,openBoard:openSwarmBoard,exportHistoryMarkdown});
   return {
     meta,
     refresh,
@@ -1507,9 +1797,10 @@ function createDesk({$,state,live,apiFetch,showToast,showEditor,renderHistoryPan
       return !project.value||(meta(t.task_id).group||"none")===project.value;
     },
     order:rows=>rows.sort((a,b)=>Number(!!meta(b.task_id).pin)-Number(!!meta(a.task_id).pin)),
-    created:id=>{
+    draftFor,
+    created:(id,continuing)=>{
       extra(false);$("plPromptInput").style.height="";drafts.delete(draftKey);
-      if(group()){data.items[id]={group:project.value};save();}
+      if(!continuing && group()){data.items[id]={group:project.value};save();}
       renderProjectTree();
     },
   };

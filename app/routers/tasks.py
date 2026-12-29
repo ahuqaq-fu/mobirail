@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, StrictBool
 from app.timeline import page as event_page
 from typing import Any
 
@@ -27,6 +28,34 @@ router = APIRouter(
 
 def _get_orchestrator(request: Request) -> WorkflowOrchestrator:
     return request.app.state.orchestrator
+
+
+class TurnRequest(TaskRunRequest):
+    expected_version: int
+
+
+@router.get("/{task_id}/turns")
+def prior_turns(task_id: str, request: Request):
+    db = _get_orchestrator(request).db
+    if not db.get_task_envelope(task_id):
+        raise HTTPException(404, "找不到对话")
+    return {"turns": db.conversation_turns(task_id)}
+
+
+@router.post("/{task_id}/turns", status_code=202)
+async def append_turn(task_id: str, payload: TurnRequest, request: Request):
+    orch = _get_orchestrator(request)
+    if not payload.prompt.strip():
+        raise HTTPException(400, "请输入消息")
+    if not orch.db.get_task_envelope(task_id):
+        raise HTTPException(404, "找不到对话")
+    try:
+        record = orch.create_task(**payload.model_dump(exclude={"expected_version"}),
+                                  continuation=(task_id, payload.expected_version))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    orch.launch_task_background(task_id)
+    return {"ok": True, "task_id": task_id, "status": "queued", "version": record["version"]}
 
 
 @router.post("/run", status_code=202)
@@ -78,6 +107,23 @@ async def get_task_detail(task_id: str, request: Request) -> TaskDetailResponse:
     if not detail:
         raise HTTPException(status_code=404, detail="找不到对应的任务记录")
     return TaskDetailResponse(**detail)
+
+
+class ResumeRequest(BaseModel):
+    expected_version: int = Field(strict=True, ge=1)
+    confirm: StrictBool
+
+
+@router.post("/{task_id}/resume", status_code=202)
+async def resume_task(task_id: str, payload: ResumeRequest, request: Request) -> dict[str, Any]:
+    if not payload.confirm:
+        raise HTTPException(400, "请先确认恢复任务")
+    try:
+        return await _get_orchestrator(request).resume_task(task_id, payload.expected_version)
+    except KeyError as exc:
+        raise HTTPException(404, "找不到对应的任务记录") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/{task_id}/approve")
@@ -142,6 +188,9 @@ async def export_task_markdown(task_id: str, request: Request) -> PlainTextRespo
         f"- **总耗时**：{total_sec_str}（切换执行器 {stats.get('fallback_count', 0)} 次 / 重试或打回 {stats.get('retry_count', 0)} 次 / 审批超时自动继续 {stats.get('auto_skip_count', 0)} 次）",
         "",
     ]
+    for turn in orch.db.conversation_turns(task_id):
+        lines.extend([f"## 第 {turn['turn_no']} 轮", "", turn["prompt"], "",
+                      turn["deliverable"] or turn["summary"] or "", ""])
     step_timings = stats.get("step_timings") or []
     if step_timings:
         lines.extend(
@@ -214,49 +263,67 @@ async def task_stream(task_id: str, request: Request, include_text: bool = False
         raise HTTPException(404,"任务不存在")
 
     async def stream():
-        batch, idle = first, 0
-        while batch is not None and not await request.is_disconnected():
-            for item in batch["events"]:
-                yield f"id: {item['seq']}\nevent: progress\ndata: {json.dumps(item,ensure_ascii=False)}\n\n"
-            cursor = batch["cursor"]
-            if not batch["more"]:
-                if batch["status"] in {"completed","stopped","failed","cancelled","succeeded"} and not batch["events"]:
-                    yield 'event: end\ndata: '+json.dumps({"status":batch["status"],"cursor":cursor})+'\n\n'
-                    return
-                idle = idle+1 if not batch["events"] else 0
-                if idle % 25 == 1:
-                    yield ": heartbeat\n\n"
-                await asyncio.sleep(.4)
-            batch = await asyncio.to_thread(event_page,db,task_id,cursor,100,include_text)
+        from app.timeline import event_bus
+
+        queue, unsubscribe = event_bus.subscribe(task_id)
+        try:
+            batch = first
+            while batch is not None and not await request.is_disconnected():
+                for item in batch["events"]:
+                    yield f"id: {item['seq']}\nevent: progress\ndata: {json.dumps(item,ensure_ascii=False)}\n\n"
+                cursor = batch["cursor"]
+                if not batch["more"]:
+                    if batch["status"] in {"completed","stopped","failed","cancelled","succeeded"}:
+                        yield 'event: end\ndata: '+json.dumps({"status":batch["status"],"cursor":cursor})+'\n\n'
+                        return
+                    try:
+                        await asyncio.wait_for(queue.get(), timeout=10.0)
+                    except asyncio.TimeoutError:
+                        yield ": heartbeat\n\n"
+                batch = await asyncio.to_thread(event_page,db,task_id,cursor,100,include_text)
+        finally:
+            unsubscribe()
     return StreamingResponse(stream(),media_type="text/event-stream",
                              headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})
 
 
-@router.post("/{task_id}/open-deliverable")
-async def open_task_deliverable_on_pc(task_id: str, request: Request) -> dict[str, Any]:
-    """将任务成果保存为安全路径下的 .md 文件并用系统默认应用打开。"""
-    import os
-    import re
-    from pathlib import Path
-    from app.config import DATA_DIR
-
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
-        raise HTTPException(status_code=400, detail="非法任务编号")
+def _turn_file(task_id, request, turn):
     orch = _get_orchestrator(request)
     detail = orch.get_task_detail(task_id)
     if not detail:
         raise HTTPException(status_code=404, detail="找不到对应的任务记录")
-    content = str(detail.get("deliverable") or detail.get("summary") or "").strip()
+    number = detail["envelope"].get("turn_no", 1)
+    if turn is not None and turn != number:
+        old = next((r for r in orch.db.conversation_turns(task_id) if r["turn_no"] == turn), None)
+        if not old:
+            raise HTTPException(404, "找不到这轮成果")
+        detail = {**old, "original_prompt": old["prompt"]}
+        number = turn
+    content = str(detail.get("deliverable") or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="该任务暂无可打开的成果内容")
 
-    out_dir = (Path(DATA_DIR) / "deliverables").resolve()
+    title = str(detail.get("original_prompt") or task_id).strip().splitlines()[0][:60]
+    return title, content, number
+
+
+@router.post("/{task_id}/open-deliverable")
+async def open_task_deliverable_on_pc(task_id: str, request: Request,
+                                      turn: int | None = Query(None, ge=1)) -> dict[str, Any]:
+    """将任务成果保存为安全路径下的 .md 文件并用系统默认应用打开。"""
+    import os
+    import re
+    from pathlib import Path
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
+        raise HTTPException(status_code=400, detail="非法任务编号")
+    title, content, number = _turn_file(task_id, request, turn)
+    out_dir = (Path(request.app.state.data_dir) / "deliverables").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = (out_dir / f"{task_id}.md").resolve()
+    out_file = (out_dir / f"{task_id}-{number}.md").resolve()
     if out_file.parent != out_dir:
         raise HTTPException(status_code=400, detail="非法输出路径")
 
-    title = str(detail.get("original_prompt") or task_id).strip().splitlines()[0][:60]
     out_file.write_text(f"# {title}\n\n{content}\n", encoding="utf-8")
     if hasattr(os, "startfile"):
         os.startfile(str(out_file))
@@ -267,6 +334,7 @@ async def open_task_deliverable_on_pc(task_id: str, request: Request) -> dict[st
 async def save_task_to_desktop(
     task_id: str,
     request: Request,
+    turn: int | None = Query(None, ge=1),
 ) -> dict[str, Any]:
     """一键把任务成果保存为 .md 文件到用户桌面。"""
     import re
@@ -274,21 +342,108 @@ async def save_task_to_desktop(
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task_id):
         raise HTTPException(status_code=400, detail="非法任务编号")
-    orch = _get_orchestrator(request)
-    detail = orch.get_task_detail(task_id)
-    if not detail:
-        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
-    content = str(detail.get("deliverable") or detail.get("summary") or "").strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="该任务暂无可保存的成果内容")
-
-    title = str(detail.get("original_prompt") or task_id).strip().splitlines()[0][:60]
+    title, content, number = _turn_file(task_id, request, turn)
     cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", title).strip(" .")[:42].strip() or task_id
     desktop = (Path.home() / "Desktop").resolve()
     desktop.mkdir(parents=True, exist_ok=True)
-    out_file = (desktop / f"{cleaned}.md").resolve()
-    if out_file.parent != desktop:
-        raise HTTPException(status_code=400, detail="非法输出路径")
-
-    out_file.write_text(f"# {title}\n\n{content}\n", encoding="utf-8")
+    for n in range(1000):
+        suffix = f" ({n})" if n else ""
+        out_file = desktop / f"{cleaned}{suffix}.md"
+        try:
+            with out_file.open("x", encoding="utf-8") as f:
+                f.write(f"# {title}\n\n{content}\n")
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise HTTPException(409, "桌面同名文件过多，请先整理")
     return {"ok": True, "path": str(out_file), "name": out_file.name}
+
+
+@router.get("/{task_id}/sandbox")
+async def get_task_sandbox(task_id: str, request: Request) -> dict[str, Any]:
+    """获取该任务全部物理沙箱的改动统计、冲突预检与 Diff 预览。"""
+    orch = _get_orchestrator(request)
+    if not orch.get_task_detail(task_id):
+        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
+    return orch.get_task_sandbox_report(task_id)
+
+
+@router.post("/{task_id}/sandbox/merge")
+async def merge_task_sandbox(
+    task_id: str,
+    request: Request,
+    allow_out_of_bounds: bool = Query(False),
+) -> dict[str, Any]:
+    """一键将无冲突的物理沙箱改动安全合入原文件夹并清理临时沙箱。"""
+    orch = _get_orchestrator(request)
+    if not orch.get_task_detail(task_id):
+        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
+    res = orch.merge_task_sandboxes(task_id, allow_out_of_bounds=allow_out_of_bounds)
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res)
+    return res
+
+
+@router.post("/{task_id}/sandbox/discard")
+async def discard_task_sandbox(task_id: str, request: Request) -> dict[str, Any]:
+    """放弃该任务的全部物理沙箱改动并彻底清理临时分支与目录。"""
+    orch = _get_orchestrator(request)
+    if not orch.get_task_detail(task_id):
+        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
+    return orch.discard_task_sandboxes(task_id)
+
+
+@router.post("/{task_id}/branches/{member}/retry")
+async def retry_parallel_branch(
+    task_id: str,
+    member: str,
+    request: Request,
+    note: str = Query(""),
+    step_order: int | None = Query(None),
+) -> dict[str, Any]:
+    """精准单路补跑（Surgical Retry）：仅重跑指定并行成员，不重复调用其他已完成分支。"""
+    orch = _get_orchestrator(request)
+    if not orch.get_task_detail(task_id):
+        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
+    try:
+        return await orch.retry_parallel_branch(task_id, member, note=note, step_order=step_order)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get("/{task_id}/rule-patches")
+async def list_task_rule_patches(task_id: str, request: Request) -> dict[str, Any]:
+    """列出该任务触发的失败诊断记录与待批准的岗位规则补丁。"""
+    orch = _get_orchestrator(request)
+    if not orch.get_task_detail(task_id):
+        raise HTTPException(status_code=404, detail="找不到对应的任务记录")
+    return {"patches": orch.diagnosis.list_task_patches(task_id)}
+
+
+@router.post("/{task_id}/rule-patches/{patch_id}/approve")
+async def approve_task_rule_patch(task_id: str, patch_id: str, request: Request) -> dict[str, Any]:
+    """批准并将验收通过的局部规则补丁固化到对应岗位。"""
+    orch = _get_orchestrator(request)
+    patch = orch.diagnosis.get_patch(patch_id)
+    if not patch or patch["task_id"] != task_id:
+        raise HTTPException(status_code=404, detail="找不到对应的规则补丁")
+    updated = orch.diagnosis.approve_patch(patch_id)
+    if not updated:
+        raise HTTPException(status_code=409, detail="该规则补丁当前不可批准")
+    return {"ok": True, "patch": updated}
+
+
+@router.post("/{task_id}/rule-patches/{patch_id}/reject")
+async def reject_task_rule_patch(task_id: str, patch_id: str, request: Request) -> dict[str, Any]:
+    """忽略并回退该规则补丁。"""
+    orch = _get_orchestrator(request)
+    patch = orch.diagnosis.get_patch(patch_id)
+    if not patch or patch["task_id"] != task_id:
+        raise HTTPException(status_code=404, detail="找不到对应的规则补丁")
+    updated = orch.diagnosis.reject_patch(patch_id)
+    if not updated:
+        raise HTTPException(status_code=409, detail="该规则补丁当前不可回退")
+    return {"ok": True, "patch": updated}

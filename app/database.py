@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS task_envelopes (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS task_turns (
+    task_id TEXT NOT NULL REFERENCES task_envelopes(task_id) ON DELETE CASCADE,
+    turn_no INTEGER NOT NULL,
+    envelope_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(task_id, turn_no)
+);
+
 CREATE TABLE IF NOT EXISTS execution_logs (
     log_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -141,7 +149,6 @@ class Database:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
             conn.execute("PRAGMA busy_timeout=5000;")
@@ -155,9 +162,27 @@ class Database:
 
     def init_db(self) -> None:
         with self.connect() as conn:
+            # WAL persists in the database; the other PRAGMAs are per connection.
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(SCHEMA_SQL)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS branch_attempts (
+                    task_id TEXT NOT NULL REFERENCES task_envelopes(task_id) ON DELETE CASCADE,
+                    step INTEGER NOT NULL, revision INTEGER NOT NULL, member TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL, attempt INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK(state IN ('inflight','success','failed','unknown')),
+                    response TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(task_id,step,revision,member)
+                )
+            """)
             from app.timeline import SCHEMA
             conn.executescript(SCHEMA)
+            from app.sandbox import SANDBOX_SCHEMA
+            conn.executescript(SANDBOX_SCHEMA)
+            from app.mcp_hub import MCP_SCHEMA
+            conn.executescript(MCP_SCHEMA)
+            from app.self_diagnosis import DIAGNOSIS_SCHEMA
+            conn.executescript(DIAGNOSIS_SCHEMA)
             # 兼容已有旧版数据库平滑迁移：补充 require_approval / ask_popup / timeout_skip_sec 字段
             cols = {
                 str(r["name"])
@@ -759,6 +784,58 @@ class Database:
             "updated_at": row["updated_at"],
         }
 
+    def unfinished_tasks(self):
+        # Do not lose a long-running job below the history pagination limit.
+        with self.connect() as conn:
+            ids = conn.execute("""
+                SELECT task_id FROM task_envelopes
+                WHERE json_valid(envelope_json)
+                  AND json_extract(envelope_json,'$.task_status') IN ('queued','running','waiting_approval')
+            """).fetchall()
+        for tid, in ids:
+            row = self.get_task_envelope(tid)
+            if row:
+                yield row
+
+    def conversation_turns(self, task_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("""
+                SELECT turn_no, updated_at, json_extract(envelope_json,'$.original_prompt') AS prompt,
+                       json_extract(envelope_json,'$.deliverable') AS deliverable,
+                       json_extract(envelope_json,'$.summary') AS summary,
+                       json_extract(envelope_json,'$.task_status') AS status
+                FROM task_turns WHERE task_id=? ORDER BY turn_no DESC LIMIT ?
+            """, (task_id, -1 if limit is None else limit)).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def append_turn(self, task_id, version, envelope, slot_id):
+        """在同一事务中封存上一轮并重置运行状态。保留任务编号、审批和审计日志。"""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM task_envelopes WHERE task_id=? AND version=?",
+                               (task_id, version)).fetchone()
+            if not row:
+                raise ValueError("对话已更新，请刷新后再发送")
+            old = json.loads(row["envelope_json"])
+            if old["task_status"] not in ("completed", "failed", "stopped", "succeeded"):
+                raise ValueError("请等当前任务结束后再发送")
+            if conn.execute("SELECT 1 FROM task_sandboxes WHERE task_id=? AND status IN ('active','ready','conflict')",
+                            (task_id,)).fetchone():
+                raise ValueError("请先处理上一轮的文件改动")
+            number = int(old.get("turn_no", 1))
+            conn.execute("INSERT INTO task_turns VALUES(?,?,?,?)",
+                         (task_id, number, row["envelope_json"], row["updated_at"]))
+            # 旧轮次不会再恢复。其执行结果已封存，下一轮不得复用旧的分支检查点。
+            conn.execute("DELETE FROM branch_attempts WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM task_sandboxes WHERE task_id=? AND status IN ('merged','discarded')", (task_id,))
+            envelope.update(turn_no=number + 1, thread_title=old.get("thread_title") or old["original_prompt"],
+                            flow_id=row["flow_id"])
+            conn.execute("""UPDATE task_envelopes SET version=version+1, current_slot_id=?,
+                         author_agent='system', lock_state='queued', envelope_json=?, updated_at=?
+                         WHERE task_id=? AND version=?""",
+                         (slot_id, json.dumps(envelope, ensure_ascii=False), _utc_now(), task_id, version))
+        return self.get_task_envelope(task_id)
+
     def list_task_envelopes(self, limit: int = 50) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -798,6 +875,7 @@ class Database:
         current_slot_id: str | None,
         author_agent: str | None,
         lock_state: str | None = None,
+        approval: tuple[str, str, str] | None = None,
     ) -> bool:
         """执行单次带版本号校验的乐观锁条件更新（CAS）。"""
         now = _utc_now()
@@ -838,7 +916,17 @@ class Database:
                         int(expected_version),
                     ),
                 )
-            return cur.rowcount == 1
+            if cur.rowcount != 1:
+                return False
+            if approval:
+                gate_id, decision, source = approval
+                claimed = conn.execute(
+                    "INSERT OR IGNORE INTO gate_decisions (gate_id, task_id, decision, source, decided_at) "
+                    "VALUES (?, ?, ?, ?, ?)", (gate_id, task_id, decision, source, now))
+                if claimed.rowcount != 1:
+                    conn.rollback()
+                    return False
+            return True
 
     # -------- execution_logs 审计日志操作 --------
     def add_execution_log(
@@ -872,6 +960,19 @@ class Database:
             "duration_ms": int(duration_ms),
             "created_at": now,
         }
+
+    def execution_totals(self, task_ids: list[str]) -> dict[str, int]:
+        """只统计当前页任务，列表最多返回 200 条。"""
+        if not task_ids:
+            return {}
+        placeholders = ",".join("?" for _ in task_ids)
+        with self.connect() as conn:
+            return dict(conn.execute(
+                f"""SELECT task_id, SUM(MAX(0, COALESCE(duration_ms, 0)))
+                    FROM execution_logs WHERE task_id IN ({placeholders})
+                    GROUP BY task_id""",
+                task_ids,
+            ))
 
     def list_execution_logs(self, task_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:

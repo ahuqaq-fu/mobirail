@@ -5,6 +5,7 @@ import json
 from app.adapters.acp import AcpAdapter, ProtocolError
 from app.adapters.base import clean_output
 from app.timeline import emit
+from app.process_supervisor import STREAM_LIMIT
 
 
 class CodexPeer:
@@ -52,18 +53,20 @@ class CodexPeer:
     @staticmethod
     def fail(error):
         hint = str(error).lower()
-        if any(k in hint for k in ("429","usage_limit","usagelimit","quota","rate limit")):
+        if any(k in hint for k in ("usage_limit","usagelimit","insufficient_quota","quota exceeded","quota exhausted")):
+            raise ProtocolError("额度耗尽")
+        if any(k in hint for k in ("429","rate limit")):
             raise ProtocolError("429 · Codex 额度或速率受限")
         if "auth" in hint or "401" in hint:
             raise ProtocolError("请先完成 Codex 登录")
         raise ProtocolError("Codex 未完成本轮任务")
 
-    async def run(self,cwd,prompt,model):
+    async def run(self,cwd,prompt,model,*,sandbox_mode="read-only"):
         await self.call("initialize",{"clientInfo":{"name":"mobirail","title":"MobiRail","version":"1.0"}})
         await self.send(method="initialized")
         if prompt is None:
             return "Codex App Server 握手成功（未调用模型）"
-        params = dict(cwd=cwd,approvalPolicy="never",sandbox="read-only",ephemeral=True)
+        params = dict(cwd=cwd,approvalPolicy="never",sandbox=sandbox_mode,ephemeral=True)
         if model:
             params["model"] = model
         self.thread = (await self.call("thread/start",params))["thread"]["id"]
@@ -91,8 +94,8 @@ class CodexPeer:
                 continue
             if method == "item/agentMessage/delta":
                 text = p.get("delta","")
-                self.size += len(text)
-                if self.size > 4000000:
+                self.size += len(text.encode("utf-8"))
+                if self.size > STREAM_LIMIT:
                     raise ProtocolError("Codex 输出过长")
                 emit("output.progress",delta=text)
             elif method == "turn/plan/updated":
@@ -118,15 +121,21 @@ class CodexAdapter(AcpAdapter):
         if path.stem.lower() != "codex" or self.endpoint_config.get("args"):
             raise ProtocolError("原生通道请指定 codex，启动参数留空")
         cwd = str(self._resolve_safe_cwd())
+        sandbox_mode = (
+            "workspace-write"
+            if self.endpoint_config.get("sandbox_isolated") is True
+            and self.endpoint_config.get("sandbox_write") is True
+            else "read-only"
+        )
         proc = await self._open_peer(path, ["app-server","--listen","stdio://"], cwd)
         peer = CodexPeer(proc)
         try:
-            return await peer.run(cwd,prompt,self.endpoint_config.get("model_name"))
+            return await peer.run(cwd,prompt,self.endpoint_config.get("model_name"),sandbox_mode=sandbox_mode)
         except asyncio.CancelledError:
             if peer.turn and proc.returncode is None:
                 try:
                     await asyncio.wait_for(peer.send(id=999,method="turn/interrupt",
-                        params=dict(threadId=peer.thread,turnId=peer.turn)),.4)
+                        params=dict(threadId=peer.thread,turnId=peer.turn)),.05)
                 except (OSError,TimeoutError):
                     pass
             raise

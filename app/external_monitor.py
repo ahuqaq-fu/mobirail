@@ -9,15 +9,109 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 _SECRET_RE = re.compile(
-    r"(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{12,})",
+    r"(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|(?:ghp|gho)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)",
     re.IGNORECASE,
 )
+
+# 两级 mtime 增量缓存：目录级缓存跳过未修改历史子目录，文件级缓存跳过未变化会话文件
+_CACHE_LOCK = threading.Lock()
+_DIR_JSONL_CACHE: dict[str, tuple[int, list[tuple[float, str]], list[str]]] = {}
+_FILE_PARSE_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
+def clear_monitor_caches() -> None:
+    """清空外部会话扫描内存缓存（供测试或手动全量刷新使用）。"""
+    with _CACHE_LOCK:
+        _DIR_JSONL_CACHE.clear()
+        _FILE_PARSE_CACHE.clear()
+
+
+def _scan_jsonl_incremental(root: Path) -> list[tuple[float, Path]]:
+    """基于目录 st_mtime_ns 的增量 .jsonl 扫描，避免每次全盘 rglob。"""
+    results: list[tuple[float, Path]] = []
+    if not root.is_dir():
+        return results
+
+    stack: list[Path] = [root]
+    while stack:
+        cur = stack.pop()
+        key = str(cur)
+        try:
+            dir_mtime_ns = cur.stat().st_mtime_ns
+        except OSError:
+            continue
+
+        cached = None
+        with _CACHE_LOCK:
+            entry = _DIR_JSONL_CACHE.get(key)
+            if entry and entry[0] == dir_mtime_ns:
+                cached = entry
+
+        if cached is not None:
+            _, cached_files, cached_subdirs = cached
+            for mt, fpath in cached_files:
+                results.append((mt, Path(fpath)))
+            for sd in cached_subdirs:
+                stack.append(Path(sd))
+            continue
+
+        local_files: list[tuple[float, str]] = []
+        local_subdirs: list[str] = []
+        try:
+            with os.scandir(cur) as it:
+                for de in it:
+                    try:
+                        if de.is_dir(follow_symlinks=False):
+                            local_subdirs.append(de.path)
+                            stack.append(Path(de.path))
+                        elif de.is_file(follow_symlinks=False) and de.name.endswith(".jsonl"):
+                            mt = de.stat(follow_symlinks=False).st_mtime
+                            local_files.append((mt, de.path))
+                            results.append((mt, Path(de.path)))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+        with _CACHE_LOCK:
+            _DIR_JSONL_CACHE[key] = (dir_mtime_ns, local_files, local_subdirs)
+
+    return results
+
+
+def _cached_parse_file(
+    cache_key: str,
+    target_file: Path,
+    parser: Any,
+    parse_arg: Path,
+    now: float,
+) -> dict[str, Any] | None:
+    """文件级 (mtime_ns, size) 解析缓存：未变动时零磁盘读取，仅刷新 age_sec 与运行态。"""
+    try:
+        st = target_file.stat()
+    except OSError:
+        return None
+    with _CACHE_LOCK:
+        hit = _FILE_PARSE_CACHE.get(cache_key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            item = dict(hit[2])
+            age = max(0, int(now - st.st_mtime))
+            item["age_sec"] = age
+            item["status"] = "running" if age <= 120 else ("idle" if age <= 3600 else "done")
+            return item
+
+    parsed = parser(parse_arg, now)
+    if parsed is not None:
+        with _CACHE_LOCK:
+            _FILE_PARSE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, dict(parsed))
+    return parsed
 
 
 def _sanitize_text(raw: str, max_len: int = 72) -> str:
@@ -234,10 +328,10 @@ def _parse_claude_session(jsonl_file: Path, now: float) -> dict[str, Any] | None
     }
 
 
-def scan_external_sessions(limit: int = 12) -> dict[str, Any]:
-    """扫描本机官方 AI 客户端最近活跃的外部会话（严格只读）。"""
+def scan_external_sessions(limit: int = 12, *, home_dir: Path | None = None) -> dict[str, Any]:
+    """扫描本机官方 AI 客户端最近活跃的外部会话（严格只读 + 两级 mtime 增量缓存）。"""
     now = time.time()
-    home = Path.home()
+    home = Path(home_dir) if home_dir is not None else Path.home()
     items: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
 
@@ -245,19 +339,24 @@ def scan_external_sessions(limit: int = 12) -> dict[str, Any]:
     ag_root = home / ".gemini" / "antigravity" / "brain"
     if ag_root.is_dir():
         ag_dirs = []
-        for d in ag_root.iterdir():
-            if not d.is_dir():
-                continue
-            lf = d / ".system_generated" / "logs" / "transcript.jsonl"
-            if lf.is_file():
-                try:
-                    ag_dirs.append((lf.stat().st_mtime, d))
-                except OSError:
-                    pass
+        try:
+            with os.scandir(ag_root) as it:
+                for de in it:
+                    if not de.is_dir(follow_symlinks=False):
+                        continue
+                    d = Path(de.path)
+                    lf = d / ".system_generated" / "logs" / "transcript.jsonl"
+                    try:
+                        if lf.is_file():
+                            ag_dirs.append((lf.stat().st_mtime, d, lf))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
         ag_dirs.sort(key=lambda x: x[0], reverse=True)
         ag_found = 0
-        for _, d in ag_dirs[:8]:
-            parsed = _parse_antigravity_session(d, now)
+        for _, d, lf in ag_dirs[:8]:
+            parsed = _cached_parse_file(f"ag:{lf}", lf, _parse_antigravity_session, d, now)
             if parsed:
                 items.append(parsed)
                 ag_found += 1
@@ -265,19 +364,14 @@ def scan_external_sessions(limit: int = 12) -> dict[str, Any]:
     else:
         sources.append({"key": "antigravity", "label": "Antigravity", "available": False, "count": 0})
 
-    # 2. Codex CLI / App
+    # 2. Codex CLI / App（增量目录缓存）
     cx_root = home / ".codex" / "sessions"
     if cx_root.is_dir():
-        cx_files = []
-        for f in cx_root.rglob("*.jsonl"):
-            try:
-                cx_files.append((f.stat().st_mtime, f))
-            except OSError:
-                pass
+        cx_files = _scan_jsonl_incremental(cx_root)
         cx_files.sort(key=lambda x: x[0], reverse=True)
         cx_found = 0
         for _, f in cx_files[:6]:
-            parsed = _parse_codex_session(f, now)
+            parsed = _cached_parse_file(f"cx:{f}", f, _parse_codex_session, f, now)
             if parsed:
                 items.append(parsed)
                 cx_found += 1
@@ -285,19 +379,14 @@ def scan_external_sessions(limit: int = 12) -> dict[str, Any]:
     else:
         sources.append({"key": "codex", "label": "Codex", "available": False, "count": 0})
 
-    # 3. Claude Code
+    # 3. Claude Code（增量目录缓存）
     cl_root = home / ".claude" / "projects"
     if cl_root.is_dir():
-        cl_files = []
-        for f in cl_root.rglob("*.jsonl"):
-            try:
-                cl_files.append((f.stat().st_mtime, f))
-            except OSError:
-                pass
+        cl_files = _scan_jsonl_incremental(cl_root)
         cl_files.sort(key=lambda x: x[0], reverse=True)
         cl_found = 0
         for _, f in cl_files[:4]:
-            parsed = _parse_claude_session(f, now)
+            parsed = _cached_parse_file(f"cl:{f}", f, _parse_claude_session, f, now)
             if parsed:
                 items.append(parsed)
                 cl_found += 1
@@ -313,10 +402,10 @@ def scan_external_sessions(limit: int = 12) -> dict[str, Any]:
     }
 
 
-def get_external_session_detail(session_id: str, limit: int = 25) -> dict[str, Any] | None:
+def get_external_session_detail(session_id: str, limit: int = 25, *, home_dir: Path | None = None) -> dict[str, Any] | None:
     """只读读取指定外部官方会话的最近步骤时间线（脱敏、不返回 thinking）。"""
     now = time.time()
-    home = Path.home()
+    home = Path(home_dir) if home_dir is not None else Path.home()
     events: list[dict[str, Any]] = []
     meta: dict[str, Any] | None = None
 
@@ -389,10 +478,111 @@ def get_external_session_detail(session_id: str, limit: int = 25) -> dict[str, A
                 msg = payload.get("message") or payload.get("last_agent_message") or "本轮已完成"
                 events.append({"kind": "reply", "label": "Codex", "summary": _sanitize_text(msg, 160), "time": ts})
 
+    elif session_id.startswith("ext_claude_"):
+        suffix = session_id[len("ext_claude_"):]
+        if "/" in suffix or "\\" in suffix or ".." in suffix or not suffix:
+            return None
+        cl_root = home / ".claude" / "projects"
+        matches = [p for _, p in _scan_jsonl_incremental(cl_root) if p.stem.endswith(suffix)] if cl_root.is_dir() else []
+        if not matches:
+            return None
+        jf = matches[0]
+        meta = _parse_claude_session(jf, now)
+        for line in _read_tail_lines(jf, max_bytes=98304, max_lines=60):
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            ts = str(row.get("timestamp") or "")
+            rtype = str(row.get("type") or "").lower()
+            msg = row.get("message") if isinstance(row.get("message"), dict) else {}
+            content = msg.get("content")
+            if rtype == "user":
+                txt = content if isinstance(content, str) else ""
+                if txt:
+                    events.append({"kind": "user", "label": "用户输入", "summary": _sanitize_text(txt, 140), "time": ts})
+            elif rtype == "assistant":
+                if isinstance(content, str) and content.strip():
+                    events.append({"kind": "reply", "label": "Claude", "summary": _sanitize_text(content, 160), "time": ts})
+                elif isinstance(content, list):
+                    for block in content[-3:]:
+                        if not isinstance(block, dict):
+                            continue
+                        btype = str(block.get("type") or "")
+                        if btype == "text" and block.get("text"):
+                            events.append({"kind": "reply", "label": "Claude", "summary": _sanitize_text(block["text"], 160), "time": ts})
+                        elif btype == "tool_use":
+                            events.append({"kind": "tool", "label": str(block.get("name") or "tool"), "summary": _sanitize_text(str(block.get("name") or "tool"), 120), "time": ts})
+
     if not meta:
         return None
     return {
         "session": meta,
         "events": events[-max(1, min(limit, 50)):],
         "scanned_at": _iso_from_mtime(now),
+    }
+
+
+def _redact_with_count(text: str) -> tuple[str, int]:
+    matches = _SECRET_RE.findall(text or "")
+    redacted = _SECRET_RE.sub("[已脱敏]", text or "")
+    return redacted, len(matches)
+
+
+def build_external_review_preview(
+    session_id: str,
+    *,
+    limit: int = 12,
+    home_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """只读提取外部会话的脱敏复核草稿（先交用户确认，再决定是否拉入 MobiRail 异构复核）。"""
+    detail = get_external_session_detail(session_id, limit=limit, home_dir=home_dir)
+    if not detail:
+        return None
+    meta = detail["session"]
+    events = detail["events"]
+    source_key = str(meta.get("source") or meta.get("client") or "").lower()
+    if not source_key:
+        if session_id.startswith("ext_codex_"):
+            source_key = "codex"
+        elif session_id.startswith("ext_claude_"):
+            source_key = "claude"
+        elif session_id.startswith("ext_ag_"):
+            source_key = "antigravity"
+    vendor_map = {
+        "codex": "openai",
+        "claude": "anthropic",
+        "antigravity": "antigravity",
+    }
+    source_vendor = vendor_map.get(source_key, source_key or "unknown")
+
+    redaction_count = 0
+    title_clean, c0 = _redact_with_count(str(meta.get("title") or session_id))
+    redaction_count += c0
+    summary_clean, c1 = _redact_with_count(str(meta.get("summary") or ""))
+    redaction_count += c1
+
+    redacted_lines: list[str] = []
+    for ev in events:
+        line_clean, c_ev = _redact_with_count(f"[{ev.get('label', '步骤')}] {ev.get('summary', '')}")
+        redaction_count += c_ev
+        redacted_lines.append(line_clean)
+
+    digest = "\n".join(f"- {ln}" for ln in redacted_lines[-limit:]) or "- （暂无步骤详情）"
+    suggested_prompt = (
+        f"请对以下来自外部客户端（{meta.get('source_label') or source_key}）的任务结果做独立交叉复核，"
+        f"重点检查逻辑漏洞、边界遗漏与潜在风险：\n"
+        f"【会话主题】{title_clean}\n"
+        f"【当前摘要】{summary_clean}\n"
+        f"【脱敏步骤记录】\n{digest}"
+    )
+    return {
+        "session_id": session_id,
+        "source": source_key,
+        "source_vendor": source_vendor,
+        "title": title_clean,
+        "summary": summary_clean,
+        "redacted_events": redacted_lines,
+        "redaction_count": redaction_count,
+        "suggested_review_prompt": suggested_prompt,
     }

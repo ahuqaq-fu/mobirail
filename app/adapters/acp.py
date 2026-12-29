@@ -5,7 +5,8 @@ import json
 import os
 import time
 from app.adapters.base import ExecuteResult, TestResult, clean_output
-from app.adapters.cli_mcp import CliMcpAdapter, _kill_process_tree, _WIN_NO_WINDOW_FLAGS
+from app.adapters.cli_mcp import CliMcpAdapter
+from app import process_supervisor as supervisor
 
 
 class ProtocolError(Exception):
@@ -64,8 +65,8 @@ class Channel:
                 block = update.get("content") or {}
                 if update.get("sessionUpdate") == "agent_message_chunk" and block.get("type") == "text":
                     text = block["text"]
-                    self.size += len(text)
-                    if self.size > 4000000:
+                    self.size += len(text.encode("utf-8"))
+                    if self.size > supervisor.STREAM_LIMIT:
                         raise ProtocolError("ACP 回复超过 400 万字符，请拆分任务")
                     if text:
                         self.parts.append(text)
@@ -76,7 +77,9 @@ class Channel:
             if "error" in m:
                 error = m["error"]
                 hint = str(error.get("message","")).lower()
-                if str(error.get("code")) == "429" or any(x in hint for x in ("rate limit","quota","resource_exhausted","429")):
+                if any(x in hint for x in ("insufficient_quota", "quota exhausted", "quota exceeded", "resource_exhausted")):
+                    raise ProtocolError("额度耗尽")
+                if str(error.get("code")) == "429" or any(x in hint for x in ("rate limit","429")):
                     raise ProtocolError("429 · 智能体额度或请求频率受限")
                 if error.get("code") == -32000 or any(x in hint for x in ("auth","login","sign in")):
                     raise ProtocolError("请先在本机登录对应智能体")
@@ -123,7 +126,7 @@ class AcpAdapter(CliMcpAdapter):
         except asyncio.CancelledError:
             if wire.session and proc.returncode is None:
                 try:
-                    await asyncio.wait_for(wire.send(method="session/cancel",params={"sessionId":wire.session}),.4)
+                    await asyncio.wait_for(wire.send(method="session/cancel",params={"sessionId":wire.session}),.05)
                 except Exception:
                     pass
             raise
@@ -132,22 +135,14 @@ class AcpAdapter(CliMcpAdapter):
 
     async def _open_peer(self, path, args, cwd):
         argv = self._build_exec_argv(path,args)
-        return await asyncio.create_subprocess_exec(
+        return await supervisor.spawn(
             *argv, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, limit=4*1024*1024,
-            creationflags=_WIN_NO_WINDOW_FLAGS if os.name=="nt" else 0)
+            stderr=asyncio.subprocess.DEVNULL)
 
     @staticmethod
     async def _close_peer(proc, grace):
-        proc.stdin.close()
-        try:
-            await asyncio.wait_for(proc.wait(),grace)
-        except asyncio.TimeoutError:
-            if proc.returncode is None:
-                await asyncio.to_thread(_kill_process_tree,proc)
-            if proc.returncode is None:
-                proc.kill()
-            await asyncio.wait_for(proc.wait(),3)
+        stopping = asyncio.current_task().cancelling()
+        await supervisor.stop(proc, .05 if stopping else grace)
 
     async def _run(self, prompt):
         start = time.monotonic()
@@ -163,7 +158,7 @@ class AcpAdapter(CliMcpAdapter):
         limited = error.startswith("429")
         return ExecuteResult(ok=not error, output=output, error_message=error,
             latency_ms=max(1,int((time.monotonic()-start)*1000)), is_timeout=timeout,
-            is_rate_limit=limited, retryable=timeout or limited, is_plain_text_tool=True)
+            is_rate_limit=limited, status_code=429 if limited else None, retryable=limited, is_plain_text_tool=True)
 
     async def test_connection(self):
         result = await self._run(None)

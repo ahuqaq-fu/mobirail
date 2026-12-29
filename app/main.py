@@ -20,7 +20,7 @@ from app.dsh_coordinator import DshCoordinator
 from app.ntfy_service import HttpSender, NtfyService
 from app.orchestrator import AdapterFactory, WorkflowOrchestrator
 from app.power_guard import PowerGuard
-from app.routers import agents, ntfy, settings, system, tasks, workflows
+from app.routers import agents, mcp, ntfy, settings, system, tasks, workflows
 from app.security import SecurityManager
 
 
@@ -153,6 +153,7 @@ def create_app(
     app.include_router(tasks.router)
     app.include_router(ntfy.router)
     app.include_router(settings.router)
+    app.include_router(mcp.router)
 
     if resolved_frontend.exists():
         app.mount(

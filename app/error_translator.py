@@ -10,7 +10,7 @@ def translate_http_error(status_code: int, body_text: str = "") -> str:
     """将 HTTP 状态码和响应体翻译为大白话中文提示。"""
     lower = (body_text or "").lower()
 
-    if status_code == 402 or "insufficient_quota" in lower or "insufficient balance" in lower or "balance" in lower and ("not enough" in lower or "insufficient" in lower or "欠费" in lower or "余额" in lower):
+    if status_code == 402 or "quota exceeded" in lower or "quota exhausted" in lower or "insufficient_quota" in lower or "insufficient balance" in lower or "balance" in lower and ("not enough" in lower or "insufficient" in lower or "欠费" in lower or "余额" in lower):
         return "官方账户余额不足，请前往对应大模型官网充值后再试"
 
     if status_code in (401, 403):

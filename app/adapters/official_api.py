@@ -104,7 +104,7 @@ class OfficialApiAdapter(BaseAdapter):
                     ok=False,
                     output="",
                     latency_ms=0,
-                    error_message="模型代号（Model）未配置",
+                    error_message="模型代号（Model）未配置", not_submitted=True,
                     retryable=True,
                 )
             if not is_loopback and not self.api_key:
@@ -112,7 +112,7 @@ class OfficialApiAdapter(BaseAdapter):
                     ok=False,
                     output="",
                     latency_ms=0,
-                    error_message="缺少官方 API Key",
+                    error_message="缺少官方 API Key", not_submitted=True,
                     retryable=True,
                 )
 
@@ -170,7 +170,11 @@ class OfficialApiAdapter(BaseAdapter):
                 error_message=translate_exception(exc),
                 retryable=True,
                 is_timeout=True,
+                not_submitted=isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)),
             )
+        except httpx.ConnectError:
+            return ExecuteResult(False, "", int((time.perf_counter()-started)*1000),
+                                 error_message="网络连接失败", not_submitted=True, failure_kind="temporary_network")
         except Exception as exc:
             latency_ms = max(1, int((time.perf_counter() - started) * 1000))
             return ExecuteResult(

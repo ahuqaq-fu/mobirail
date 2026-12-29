@@ -23,6 +23,7 @@ from app.schemas import (
     FetchModelsResponse,
     TestResultResponse,
 )
+from app.execution import State, classify, interactive, login, record
 from app.security import SecurityManager, verify_local_token
 
 router = APIRouter(
@@ -124,7 +125,13 @@ async def list_agents(
     db = _get_db(request)
     all_agents = db.list_agents()
     filtered = db.list_agents(capability=capability, status=status, adapter_type=adapter_type)
+    # Legacy count measures connection probes, not authenticated availability.
     tested_ok = sum(1 for a in all_agents if a["last_test_ok"])
+    with db.connect() as connection:
+        auth = dict(connection.execute("SELECT key,value FROM settings WHERE key LIKE 'runtime.auth.%'"))
+    for a in filtered:
+        a["login_state"] = auth.get("runtime.auth." + a["agent_id"], "unknown")
+        a["requires_authorization"] = interactive(a) or a["login_state"] == "required"
     return AgentListResponse(
         total=len(all_agents),
         tested_ok_count=tested_ok,
@@ -170,7 +177,7 @@ async def get_agent(agent_id: str, request: Request) -> AgentResponse:
     agent = _get_db(request).get_agent(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="找不到对应的工具记录")
-    return AgentResponse(**agent)
+    return AgentResponse(**agent, login_state=login(_get_db(request), agent), requires_authorization=interactive(agent) or login(_get_db(request), agent) == "required")
 
 
 @router.put("/{agent_id}", response_model=AgentResponse)
@@ -209,6 +216,8 @@ async def update_agent(
     )
     if not updated:
         raise HTTPException(status_code=404, detail="找不到对应的工具记录")
+    if next_cfg != existing["endpoint_config"] or payload.api_key:
+        record(db, updated, "unknown" if login(db, existing) != "required" else "required")
     return AgentResponse(**updated)
 
 
@@ -298,8 +307,27 @@ async def runtime_capabilities(request: Request):
     return {"version":1,"transports":["cli","acp","codex_server","official_api","local_http","web_playwright"],
             "agents":result}
 
+_verifying = set()
+
+
 @router.post("/{agent_id}/verify-reply")
-async def verify_reply(agent_id: str, request: Request):
+async def verify_reply(agent_id: str, request: Request, authorize: bool = False):
+    db = _get_db(request)
+    agent = db.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(404, "执行器不存在")
+    if (interactive(agent) or login(db, agent) == "required") and not authorize:
+        raise HTTPException(409, "请主动选择授权并验证")
+    if agent_id in _verifying:
+        raise HTTPException(409, "正在验证，请勿重复操作")
+    _verifying.add(agent_id)
+    try:
+        return await _verify(agent_id, request, authorize)
+    finally:
+        _verifying.discard(agent_id)
+
+
+async def _verify(agent_id: str, request: Request, authorize: bool):
     """Opt-in live verification, independent of the connection probe."""
     import asyncio,secrets,tempfile
     db=_get_db(request)
@@ -311,13 +339,29 @@ async def verify_reply(agent_id: str, request: Request):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as wd:
         cfg=dict(agent["endpoint_config"],working_dir=wd,timeout_sec=60)
         adapter=build_adapter(agent["adapter_type"],cfg,api_key=secret)
+        adapter.interactive_authorization = authorize
+        if agent["adapter_type"] == "web_playwright":
+            adapter.background_only = True
         try:
             result=await asyncio.wait_for(adapter.execute("","请只回复这个校验码，不要解释，不调用工具，不读取文件："+code),100)
             ok=bool(result.ok and result.output.strip()==code)
-            message="实测问答通过 · 校验码匹配" if ok else ("实测问答失败 · "+("校验码不匹配" if result.ok else result.error_message[:145] or "未收到答案"))
+            if ok:
+                message = "实测问答通过 · 校验码匹配"
+            elif classify(result) == State.AUTH:
+                record(db, agent, "required")
+                message = "实测问答失败 · 请完成登录授权"
+            else:
+                message = "实测问答失败 · " + ("校验码不匹配" if result.ok else "未收到有效回答")
         except Exception as exc:
             ok=False
             message="实测问答失败 · "+type(exc).__name__
+    latest = db.get_agent(agent_id)
+    if not latest or latest["updated_at"] != agent["updated_at"]:
+        raise HTTPException(409, "执行器已变更，请重新验证")
+    if ok and (authorize or login(db, agent) != "required"):
+        record(db, agent, "verified")
+    elif login(db, agent) != "required":
+        record(db, agent, "unknown")
     db.update_test_result(agent_id,ok=ok,message=message)
     return {"ok":ok,"message":message}
 
@@ -332,5 +376,6 @@ async def web_account(agent_id: str, request: Request, automatic: bool = False):
         message = await adapter.account_action(automatic)
     except (OSError, RuntimeError) as exc:
         raise HTTPException(409, str(exc)) from exc
+    record(db, agent, "unknown")
     db.update_test_result(agent_id, ok=False, message="账号已切换，待实测问答")
     return {"message": message, "verified": False}

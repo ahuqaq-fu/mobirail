@@ -784,7 +784,7 @@ body[data-detail="edit"] #pipelineView .pod-task #welcome {
 }
 
 /* 极简一体式圆角输入框（去除内层双框，拉开文字与边缘呼吸间距） */
-body[data-detail="edit"] #taskComposer {
+#pipelineView #taskComposer {
   padding: 18px 20px 14px;
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -795,11 +795,9 @@ body[data-detail="edit"] #taskComposer {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-body[data-detail="view"] #taskComposer {
-  display: none;
-}
 
-body[data-detail="edit"] #taskComposer:focus-within {
+
+#pipelineView #taskComposer:focus-within {
   border-color: var(--accent);
   box-shadow: 0 6px 24px rgba(24, 92, 197, 0.08);
 }
@@ -818,7 +816,7 @@ body[data-detail="edit"] #taskComposer:focus-within {
 }
 
 #taskComposer #plPromptInput {
-  min-height: 84px;
+  min-height: 56px;
   max-height: 220px;
   font-size: var(--body-size);
   line-height: 1.65;
@@ -889,7 +887,7 @@ body[data-detail="edit"] #taskComposer:focus-within {
   gap: 6px;
 }
 
-body[data-detail="edit"] .pod-actions-row #workflowPreviewBtn {
+#taskComposer .pod-actions-row #workflowPreviewBtn {
   display: inline-flex !important;
   align-items: center;
 }
@@ -1288,65 +1286,6 @@ body[data-detail="edit"] .pod-actions-row #workflowPreviewBtn {
 }
 
 /* 底部极简一体式圆角续作栏（与新建输入框视觉完全一致，零内层双框） */
-.desk-continue-bar {
-  order: 3;
-  margin-top: 18px;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--surface);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.04);
-  box-sizing: border-box;
-  width: 100%;
-}
-
-.desk-continue-bar:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 4px 18px rgba(24, 92, 197, 0.08);
-}
-
-.continue-bar-head {
-  display: none;
-}
-
-.continue-bar-row {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  min-width: 0;
-}
-
-.continue-bar-row textarea,
-#deskContinueInput {
-  flex: 1;
-  min-width: 0;
-  border: 0 !important;
-  outline: none !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  color: var(--ink) !important;
-  font-size: var(--body-size);
-  line-height: 1.6;
-  resize: none;
-  padding: 6px 6px !important;
-  box-sizing: border-box;
-}
-
-.continue-bar-row #deskContinueBtn {
-  width: 32px;
-  height: 32px;
-  border-radius: 50% !important;
-  padding: 0 !important;
-  background: var(--brand) !important;
-  color: var(--brand-ink) !important;
-  border: 0 !important;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
 #pipelineView .btn-neo,
 #deskSide .btn-neo {
   padding: 6px 12px;
@@ -2087,7 +2026,7 @@ body.inspectOpen #inspector {
 }
 
 @media (max-width: 600px) {
-  body[data-detail="edit"] #taskComposer {
+  #pipelineView #taskComposer {
     display: flex;
     flex-direction: column;
     padding: 12px;
@@ -2177,3 +2116,147 @@ body[data-page=settings] #mobileRemoteModal>.modal-card {
  #mobileRemoteModal .settings-main {grid-area:3/1;padding:12px 14px 40px}
  #mobileRemoteModal #settingsSearchInput {width:min(45vw,210px)}
 }
+
+/* ---------------- 横向宽屏并行总览（T3 风格多任务并排视图） ---------------- */
+.swarm-board {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--surface, #fff);
+  color: var(--ink, #182336);
+  display: flex;
+  flex-direction: column;
+  padding: 18px 24px 24px;
+  overflow: hidden;
+}
+.swarm-board[hidden] { display: none; }
+.swarm-board-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line, rgba(128,128,128,.18));
+  flex-shrink: 0;
+}
+.swarm-board-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.swarm-board-stats {
+  font-size: 12px;
+  color: var(--muted, #667085);
+}
+.swarm-board-grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+  align-content: start;
+  padding-top: 16px;
+}
+.swarm-card {
+  background: var(--surface-2, #f7f8fa);
+  border: 1px solid var(--line, rgba(128,128,128,.18));
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color .15s ease, transform .15s ease;
+}
+.swarm-card:hover {
+  border-color: var(--accent, #2563eb);
+}
+.swarm-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.swarm-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swarm-card-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted, #667085);
+  min-height: 38px;
+  word-break: break-word;
+}
+.swarm-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line, rgba(128,128,128,.12));
+  font-size: 11.5px;
+  color: var(--muted, #667085);
+}
+.swarm-card-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* 单一输入区固定在主栏底部，不参与岗位状态的布局切换。 */
+#pipelineView #taskComposer {
+ position:fixed;z-index:39;bottom:14px;left:calc(var(--left) + 20px);right:calc(var(--right) + 20px);
+ width:auto;max-width:780px;margin-inline:auto;box-sizing:border-box;
+ padding:12px 15px;gap:10px;max-height:65dvh;overflow:auto;
+}
+#pipelineView #taskComposer .pod-actions-row{flex-wrap:wrap;gap:8px;justify-content:flex-end}
+#pipelineView #taskComposer :is(#plApproveBtn,#plRetryBtn,#plStopBtn,#plRollbackBtn){display:none!important}
+#pipelineView #taskComposer #plPromptInput{display:block!important;min-height:52px}
+#pipelineView #taskComposer #plDispatchBtn{display:inline-flex!important;order:10}
+#pipelineView #taskComposer #taskFiles{flex-wrap:wrap;gap:8px;align-self:end;min-width:0}
+#pipelineView #taskComposer #fileRows{max-height:14vh;overflow:auto}
+#pipelineView .workflow-preview-popover{grid-row:1;max-height:30vh;overflow:auto}
+body[data-page="tasks"] .bento-shell{padding-bottom:calc(var(--composer-height,180px) + 45px)}
+body[data-detail="edit"] #pipelineView .bento-12-grid{min-height:calc(100dvh - var(--composer-height,180px) - 110px)}
+#deskThreadTimeline{scroll-margin-top:72px}
+#previousTurns{display:block;overflow-wrap:anywhere}
+#previousTurns:empty{display:none}
+.prior-answer{padding:12px 0;line-height:1.75}
+#deskSide .rail-head{grid-template-columns:auto minmax(0,1fr) auto 16px;row-gap:5px;column-gap:7px;padding:10px 8px;align-items:center}
+#deskSide .rail-head strong{grid-column:1/4;grid-row:1;font-size:var(--body-size);font-weight:500;line-height:1.45}
+#deskSide .rail-head span{grid-column:1;grid-row:2;width:auto;height:auto;text-indent:0;background:transparent!important;color:var(--muted);font-size:12px;white-space:nowrap}
+#deskSide .rail-head i{grid-row:1;grid-column:4}
+#deskSide .rail-head :is(small,time){display:block;grid-row:2;font-size:12px;color:var(--muted);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+#deskSide .rail-head small{grid-column:2}
+#deskSide .rail-head time{grid-column:3/5;max-width:72px}
+#deskSide .rail-card[data-status=failed] .rail-head span{color:var(--err)}
+#deskSide .rail-card[data-status=waiting_approval] .rail-head span{color:var(--warn)}
+#deskSide .rail-card[data-status=running] .rail-head span{color:var(--accent)}
+.file-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0 16px;max-width:100%}
+.file-line button,.file-more{font:inherit;cursor:pointer;background:none;border:0;color:var(--ink);padding:6px 8px;border-radius:7px;text-align:left}
+.file-line .file-link{color:var(--accent);font-weight:500;padding-inline-start:0;overflow-wrap:anywhere;max-width:calc(100% - 56px)}
+.file-link span{font-size:11px;margin-right:7px;letter-spacing:.04em;color:var(--warn)}
+.file-link:hover{text-decoration:underline}
+.file-options{position:relative;flex:none}
+.file-more{list-style:none;color:var(--muted);font-size:13px}
+.file-options>div{display:grid;position:absolute;bottom:100%;right:0;background:var(--surface);z-index:45;border:1px solid var(--line);padding:6px;gap:4px;min-width:150px;border-radius:10px;box-shadow:0 6px 20px #0001}
+.file-options button:hover,.file-more:hover{background:var(--hover)}
+.mr-face{object-fit:contain;border-radius:7px;width:28px;height:28px}
+.tl-art-btns,.swarm-card-actions{display:flex;flex-wrap:wrap;gap:8px}
+@media(max-width:720px){
+ #pipelineView #taskComposer{left:10px;right:10px;bottom:10px;grid-template-columns:minmax(0,1fr);padding:10px}
+ #pipelineView #taskComposer .pod-actions-row{grid-column:1}
+ #pipelineView #taskComposer #taskFiles{grid-column:1}
+}
+body[data-page="tasks"] #toastContainer {
+  pointer-events:none; top:62px; bottom:auto; right:16px;
+  max-width:min(350px,calc(100vw - 32px)); gap:8px;
+}
+body #toastContainer .toast {
+  border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 15px #0001;
+  font:14px/1.5 var(--font-sans);font-weight:400;color:var(--ink);background:var(--surface);
+  padding:9px 14px;border-left:3px solid var(--accent);
+}
+body #toastContainer .toast.error{border-left-color:var(--err)}
+body #toastContainer .toast.success{border-left-color:var(--ok)}

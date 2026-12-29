@@ -90,42 +90,27 @@ class Step6DualViewAndSettingsTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(f'id="{control}"', pipeline)
         for removed in ("blackboxDrawer", "devHistoryPod", "taskPromptInput"):
             self.assertNotIn(f'id="{removed}"', html)
-        self.assertIn("流水线视图（推荐）", html)
-        self.assertIn("开发者看板（完整调试）", html)
+        self.assertIn('class="mode-radio-title">任务进度</div>', html)
+        self.assertIn('class="mode-radio-title">工作流与诊断</div>', html)
         self.assertIn("Ctrl+Shift+D", html)
         self.assertNotRegex(html, r'(?:src|href)\s*=\s*["\']https?://')
 
         # 核对全套中文业务状态翻译字典与文案映射
         required_phrases = [
-            "任务总管",
-            "方案规划师（agy · 拆解与终审）",
-            "现场施工员（自动执行）",
-            "质检监工（dsh · 仅核对标准，无修改权）",
-            "等待拆解",
-            "正在施工",
-            "DSH 质检核验中",
-            "DSH 质检拦截（已打回重写）",
-            "等待你拍板",
-            "已验收归档",
-            "节点限额冷却中",
-            "一键派活",
-            "拍板放行",
-            "打回返工",
-            "重跑这一步",
-            "完工存档",
-            "工序交接单",
-            "交接单格式不规范，质检已自动退回重填",
-            "权限拦截：该工具无权修改核心方案，已自动阻止",
-            "任务进度已更新，系统已自动同步最新状态",
-            "当前主力工具额度已满，正在为您自动切换备用工具",
+            "协调员", "方案规划师（agy · 拆解与终审）", "自动执行",
+            "审核员（dsh · 仅核对标准，无修改权）", "尚未开始", "执行中",
+            "审核中", "审核未通过", "待审批", "已归档", "冷却中", "开始执行",
+            "批准并继续", "需要修改", "重新发起任务", "导出成果", "任务信息",
+            "结果格式有误，请查看执行记录。", "权限不足，请检查执行器授权。",
+            "内容已变更，请刷新后核对。", "请求受限，请检查执行器额度或稍后重试。",
         ]
         for phrase in required_phrases:
             self.assertIn(phrase, cm, f"copy_mapping.js 缺少文案：{phrase}")
 
         self.assertIn("/api/settings", js)
         self.assertIn("/api/ntfy/pin", js)
-        self.assertIn("等待上一棒交卷", js)
-        self.assertIn("已交卷", js)
+        self.assertIn('running: { text: "执行中"', js)
+        self.assertIn('completed: { text: "已完成"', js)
 
     async def test_3_ntfy_remote_pin_text_dispatch_and_cmd_qr(self) -> None:
         """验证 ntfy 远程安全 PIN 持久化、任意位置 PIN 校验剔除、| 分隔补充要求、去重与发令二维码合法性。"""

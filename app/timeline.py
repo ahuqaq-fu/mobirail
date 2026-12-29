@@ -1,7 +1,9 @@
 """Independent task timeline. Do not journal prompt text, command lines or tool payloads."""
+from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 from collections import OrderedDict
+import threading
 from threading import Lock
 from datetime import datetime, timezone
 import json
@@ -9,6 +11,7 @@ import logging
 import secrets
 import sqlite3
 import time
+from typing import Any
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rail_events (
@@ -71,6 +74,61 @@ class RecentText:
                     self.size -= len(self.cache.pop(key)[1])
 
 
+class TimelineEventBus:
+    """线程安全的轻量级内存事件总线：写入即唤醒 SSE/移动端订阅者，彻底消除高频轮询。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subs: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[int]]]] = {}
+
+    def subscribe(self, task_id: str) -> tuple[asyncio.Queue[int], Any]:
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[int] = asyncio.Queue(maxsize=64)
+        entry = (loop, q)
+        with self._lock:
+            self._subs.setdefault(task_id, set()).add(entry)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                bucket = self._subs.get(task_id)
+                if bucket:
+                    bucket.discard(entry)
+                    if not bucket:
+                        self._subs.pop(task_id, None)
+
+        return q, unsubscribe
+
+    def publish(self, task_id: str, seq: int = 0) -> None:
+        with self._lock:
+            targets = list(self._subs.get(task_id) or ())
+        for loop, q in targets:
+            if loop.is_closed():
+                continue
+
+            def _put(queue: asyncio.Queue[int] = q, val: int = seq) -> None:
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    queue.put_nowait(val)
+                except asyncio.QueueFull:
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(_put)
+            except RuntimeError:
+                pass
+
+    def subscriber_count(self, task_id: str) -> int:
+        with self._lock:
+            return len(self._subs.get(task_id) or ())
+
+
+event_bus = TimelineEventBus()
+
+
 def page(db, task_id, after, limit, include_text=False):
     with db.connect() as conn:
         conn.execute("BEGIN")
@@ -105,6 +163,7 @@ class Activity:
                              (*self.identity,kind,json.dumps(data),datetime.now(timezone.utc).isoformat()))
                 if fragment:
                     self.db.recent_text.put(self.identity[0],cur.lastrowid,fragment)
+                event_bus.publish(self.identity[0], int(cur.lastrowid or 0))
         except sqlite3.Error:
             logging.warning("Timeline unavailable for %s",self.identity[-1])
 
@@ -150,12 +209,14 @@ async def invoke(db,task_id,slot,agent,member,adapter,*args):
     activity.write("call.started",transport=transport)
     final = {"status":"failed"}
     try:
-        result = await adapter.execute(*args)
+        from app.execution import Execution
+        machine = Execution(db, agent)
+        result = await machine.run(adapter, *args, notify=activity.write)
         from app.adapters.base import ExecuteResult,invalid_reply
         if result.ok and invalid_reply(result.output):
             result=ExecuteResult(False,"",result.latency_ms,error_message="未返回有效模型正文，已阻止交接")
         final = dict(status="returned" if result.ok else "timeout" if result.is_timeout else
-                     "limited" if result.is_rate_limit else "failed",duration_ms=result.latency_ms)
+                     "limited" if result.is_rate_limit else "failed",duration_ms=result.latency_ms, execution_state=result.failure_kind or ("completed" if result.ok else "failed"), attempts=machine.attempts)
         return result
     except asyncio.CancelledError:
         final = {"status":"cancelled"}

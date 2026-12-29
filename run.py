@@ -255,6 +255,8 @@ def _launch_native_window(url: str, *, app_ref: Any = None) -> bool:
             width=1380,
             height=880,
             min_size=(1100, 720),
+            frameless=sys.platform == "win32",
+            easy_drag=False,
             background_color="#F4F6FA",
             text_select=True,
         )
@@ -319,7 +321,36 @@ def _launch_native_window(url: str, *, app_ref: Any = None) -> bool:
 
             threading.Thread(target=_deliver, daemon=True, name="MobiRailDropDeliver").start()
 
-        window.expose(choose_files)
+        def window_command(action):
+            if sys.platform != "win32" or window.get_current_url().rstrip("/") != url.rstrip("/"):
+                return False
+            import ctypes
+            from ctypes import wintypes
+            native = window.native
+            handle = wintypes.HWND(native.Handle.ToInt64())
+            user = ctypes.windll.user32
+            if action == "hide":
+                window.hide()
+                tray.show_hidden_tip()
+            elif action == "minimize":
+                window.minimize()
+            elif action == "toggle":
+                if user.IsZoomed(handle):
+                    window.restore()
+                else:
+                    window.maximize()
+            elif action == "state":
+                return bool(user.IsZoomed(handle))
+            elif action in ("drag", "w", "e", "n", "nw", "ne", "s", "sw", "se"):
+                if action != "drag" and user.IsZoomed(handle):
+                    return False
+                edge = ("drag", "w", "e", "n", "nw", "ne", "s", "sw", "se").index(action)
+                command = 0xF012 if not edge else 0xF000 + edge
+                if user.GetAsyncKeyState(1) & 0x8000:
+                    user.PostMessageW(handle, 0x0112, command, 0)
+            return True
+
+        window.expose(choose_files, window_command)
 
         def _on_loaded() -> None:
             loaded_event.set()

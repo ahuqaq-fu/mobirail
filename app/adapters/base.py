@@ -44,6 +44,8 @@ class ExecuteResult:
     is_rate_limit: bool = False
     is_timeout: bool = False
     is_plain_text_tool: bool = False
+    not_submitted: bool = False
+    failure_kind: str = ""
 
 
 class BaseAdapter(ABC):
